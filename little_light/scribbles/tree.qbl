@@ -1,0 +1,542 @@
+#ifndef TREE_QBL
+#define TREE_QBL
+
+@include "QB/chaos.qbl"
+@include "moves.qbl"
+
+/*----------------------------------------------------------------------------//
+    A tree that grows: trunk, limbs and roots are rectangles, leaves are
+    disks, and what it bears at the tips of its twigs are disks as well.
+    Needs QB/chaos.qbl, QB/output.qbl, moves.qbl, glow.qbl, many.qbl and
+    weather.qbl (for the ground it stands on).
+
+    `grown` is its age: 0 a seed, 1 a sprout, 2 a sapling, then one more for
+    every fork, 8 the whole tree.
+//----------------------------------------------------------------------------*/
+
+typedef struct {
+    quibble_point_2D root;      /* where it starts */
+    float lean;                 /* 0 straight up, positive to the right */
+    float length;
+    float girth;                /* half its width at the root */
+    float age;                  /* below 0 it is not there yet */
+} limb;
+
+/* limbs get thicker for a long time after they have their length */
+float limb_thick(float age){
+    return clamp(0.11f + 0.14f * (age - 1.0f), 0.11f, 1.0f);
+}
+
+/* Limb number 1 is the trunk; the two limbs that fork from the end of limb
+   n are 2n and 2n + 1. So 2 and 3 are the first fork, and 32 to 63 are the
+   last twigs. To find a limb, walk up from the foot of the tree. */
+limb limb_of(int node, float grown, float wind){
+    int depth = 0;
+    while ((node >> (depth + 1)) > 0){
+        ++depth;
+    }
+
+    limb l;
+    l.root = qb_point_2D(0.9f, ground_at(0.9f) + 0.06f);
+    l.lean = 0.05f + 0.012f * wind;
+    l.age = grown;
+    l.length = 0.45f * smoothstep(0.0f, 1.0f, grown)
+               + 1.40f * smoothstep(1.0f, 2.2f, grown);
+    l.girth = 0.24f * limb_thick(grown);
+
+    float reach = 1.85f;
+    float thick = 0.24f;
+    for (int level = 1; level <= depth; ++level){
+        int here = node >> (depth - level);
+        l.root.x += l.length * sin(l.lean);
+        l.root.y -= l.length * cos(l.lean);
+
+        float side = (here & 1) ? 1.0f : -1.0f;
+        l.lean = 0.78f * l.lean
+                 + side * (0.40f + 0.28f * trait(here, 20))
+                 + 0.30f * (trait(here, 21) - 0.5f)
+                 + 0.02f * wind * (float)level;
+        reach *= 0.66f + 0.14f * trait(here, 22);
+        thick *= 0.68f;
+        l.age = grown - 1.0f - (float)level - 0.35f * trait(here, 23);
+        l.length = reach * smoothstep(0.0f, 1.0f, l.age);
+        l.girth = thick * limb_thick(l.age + 1.0f);
+    }
+    return l;
+}
+
+/* where a limb ends, or `beyond` past its end */
+quibble_point_2D limb_tip(limb l, float beyond){
+    return qb_point_2D(l.root.x + (l.length + beyond) * sin(l.lean),
+                       l.root.y - (l.length + beyond) * cos(l.lean));
+}
+
+/* Bark. `across` runs from -1 at the left edge of a limb to 1 at the right:
+   the middle is lighter than the edges, so the limb looks round. Young wood
+   is green. */
+quibble_pcolor_rgba8888 bark_of(float across, float age,
+                                quibble_point_2D at, quibble_point_2D lamp,
+                                float glare, float moonlight, float priority){
+    float bulge = 1.0f - across * across;
+    float moon = clamp(0.25f + 0.45f * bulge - 0.25f * across, 0.0f, 1.0f)
+                 * (0.50f + 1.10f * moonlight);
+    float side = (lamp.x < at.x) ? -1.0f : 1.0f;
+    float warm = glow_reach(at, lamp, glare, 3.0f)
+                 * clamp(0.50f + 0.65f * side * across + 0.2f * bulge,
+                         0.0f, 1.0f);
+    float young = clamp(1.7f - age, 0.0f, 1.0f);
+
+    float3 night = mix((float3)(0.060f, 0.050f, 0.100f),
+                       (float3)(0.040f, 0.120f, 0.080f), young);
+    float3 pale = mix((float3)(0.270f, 0.240f, 0.400f),
+                      (float3)(0.200f, 0.480f, 0.300f), young);
+    float3 sunny = mix((float3)(0.940f, 0.640f, 0.420f),
+                       (float3)(0.720f, 0.950f, 0.340f), young);
+    return glow_paint(mix(night, pale, moon), sunny, warm, priority);
+}
+
+/* Leaves. `rib` is how far from the middle line (0 on it), `up` runs from 0
+   at the stalk to 1 at the tip, `kind` picks a green. */
+quibble_pcolor_rgba8888 leaf_of(float rib, float up, float kind, float young,
+                                quibble_point_2D at, quibble_point_2D lamp,
+                                float glare, float moonlight, float priority){
+    float vein = (rib < 0.07f) ? 0.22f : 0.0f;
+    float moon = clamp(0.22f + 0.38f * up + vein, 0.0f, 1.0f)
+                 * (0.50f + 1.10f * moonlight);
+    float warm = glow_reach(at, lamp, glare, 3.4f) * (0.65f + 0.45f * up + vein);
+
+    float3 night = mix((float3)(0.025f, 0.120f, 0.105f),
+                       (float3)(0.045f, 0.155f, 0.065f), kind);
+    float3 pale = mix((float3)(0.150f, 0.420f, 0.400f),
+                      (float3)(0.260f, 0.500f, 0.260f), kind);
+    float3 sunny = mix((float3)(0.500f, 0.860f, 0.300f),
+                       (float3)(0.960f, 0.900f, 0.300f), kind);
+    float3 fresh = (float3)(0.620f, 0.880f, 0.330f);
+    float3 shade = mix(mix(night, pale, moon), fresh, 0.45f * young);
+    return glow_paint(shade, sunny, warm, priority);
+}
+
+/* The wood: every thread draws the trunk, one limb and one root. */
+__poem tree(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+            float grown, float wind, quibble_point_2D lamp, float glare,
+            float moonlight){
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    quibble_pcolor_rgba8888 wood = qb_pcolor_rgba8888(0, 0, 0, 1, 0.13);
+
+    /* the trunk: narrower at the top, wide at the foot once it is old */
+    limb trunk = limb_of(1, grown, wind);
+    quibble_point_2D foot = trunk.root;
+    float spread = 0.9f * smoothstep(2.5f, 6.5f, grown);
+    {
+    @SCALL rectangle_chaos(40, qcam, wood | scale_x = 1; scale_y = 1;){
+        quibble_point_2D pt = _pt;
+        float across = pt.x;
+        @VCALL taper(pt | tip = 0.62;);
+        @VCALL flare(pt | by = spread;);
+        @VCALL wobble(pt | amount = 0.04; freq = 7;);
+        @VCALL stand(pt, foot | height = trunk.length; width = trunk.girth; lean = trunk.lean;);
+        _clr = bark_of(across, trunk.age, pt, lamp, glare, moonlight, 0.13f);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+
+    /* one limb: every level of the tree gets as many threads as the next,
+       because every level has about as much wood */
+    int level = 1 + _idx % 5;
+    int node = (1 << level) + (_idx / 5) % (1 << level);
+    limb mine = limb_of(node, grown, wind);
+    float slim = (level == 5) ? 0.25f : 0.62f;
+    float behind = 0.13f - 0.012f * (float)level - 0.005f * (float)(node & 1);
+    /* start a little inside the limb below, so the fork has no gap */
+    quibble_point_2D joint = limb_tip(mine, -mine.length - 0.8f * mine.girth);
+    float whole = mine.length + 0.8f * mine.girth;
+    if (mine.age > 0.0f){
+    @SCALL rectangle_chaos(40, qcam, wood | scale_x = 1; scale_y = 1;){
+        quibble_point_2D pt = _pt;
+        float across = pt.x;
+        @VCALL taper(pt | tip = slim;);
+        @VCALL wobble(pt | amount = 0.04; freq = 6;);
+        @VCALL stand(pt, joint | height = whole; width = mine.girth; lean = mine.lean;);
+        _clr = bark_of(across * cos(mine.lean), mine.age, pt, lamp, glare,
+                       moonlight, behind);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+
+    /* one of four roots: narrowed to a point, curling into the ground */
+    int which = _idx % 4;
+    float root_side = (which & 1) ? 1.0f : -1.0f;
+    float root_lean = root_side * (1.48f + 0.20f * (float)(which >> 1));
+    float root_long = (0.55f + 0.50f * (float)(which >> 1))
+                      * smoothstep(2.5f, 6.5f, grown);
+    float root_wide = 0.45f * trunk.girth;
+    float root_curl = 2.2f * root_side;
+    quibble_point_2D crotch =
+        qb_point_2D(foot.x + 0.6f * root_side * trunk.girth, foot.y - 0.16f);
+    if (root_long > 0.01f){
+    @SCALL rectangle_chaos(30, qcam, wood | scale_x = 1; scale_y = 1;){
+        quibble_point_2D pt = _pt;
+        float across = pt.x;
+        @VCALL taper(pt | tip = 0;);
+        @VCALL sweep(pt | amount = root_curl;);
+        @VCALL stand(pt, crotch | height = root_long; width = root_wide; lean = root_lean;);
+        _clr = bark_of(-across * root_side, 9.0f, pt, lamp, glare, moonlight,
+                       0.125f);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+}
+
+/* The first two leaves, on top of the sprout. Every thread draws one of the
+   two. They are gone once the tree has real ones. */
+__poem sprout(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+              float grown, float wind, float wag,
+              quibble_point_2D lamp, float glare, float moonlight){
+    limb stem = limb_of(1, grown, wind);
+    quibble_point_2D top = limb_tip(stem, -0.02f);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    quibble_pcolor_rgba8888 green = qb_pcolor_rgba8888(0, 0, 0, 1, 0.14);
+
+    float side = (_idx & 1) ? 1.0f : -1.0f;
+    float span = 0.30f * smoothstep(0.25f, 1.0f, grown)
+                 * (1.0f - smoothstep(2.3f, 3.4f, grown));
+    float open = stem.lean + 0.25f * wag
+                 + side * (0.30f + 0.80f * smoothstep(0.45f, 1.2f, grown));
+    float curl = 0.6f * side;
+
+    if (span > 0.004f){
+    @SCALL circle_chaos(40, qcam, green | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        float rib = fabs(pt.x);
+        float up = 0.5f * (1.0f - pt.y);
+        @VCALL pointed(pt | sharp = 0.7;);
+        @VCALL taper(pt | tip = 0.8;);
+        @VCALL sweep(pt | amount = curl;);
+        @VCALL stand(pt, top | height = span; width = 0.34 * span; lean = open;);
+        _clr = leaf_of(rib, up, 0.6f, 1.0f, pt, lamp, glare, moonlight, 0.14f);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+}
+
+/* Leaves: every thread draws one of 900, somewhere along a limb. A leaf is
+   a disk squeezed to a point at both ends. It unfurls when its limb is old
+   enough, and flutters. Most are on the twigs of the last three levels;
+   some are on the young trunk and the first limbs, and those are shed when
+   the wood gets thick. */
+__poem leaves(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+              float time, float grown, float wind,
+              quibble_point_2D lamp, float glare, float moonlight){
+    int who = _idx % 900;
+    int node = 8 + (int)(55.99f * trait(who, 50));
+    if (who >= 780){
+        node = 1 + (int)(6.99f * trait(who, 50));
+    }
+    limb twig = limb_of(node, grown, wind);
+    float along = 0.2f + 0.8f * trait(who, 51);
+    quibble_point_2D stalk = limb_tip(twig, (along - 1.0f) * twig.length);
+
+    /* further out and later for some; sooner on young wood */
+    float wait = 0.6f * along + 0.5f * trait(who, 52) + 0.3f;
+    float shed = 0.0f;
+    if (who >= 780){
+        wait *= 0.5f;
+        shed = smoothstep(3.0f, 4.6f, twig.age);
+    }
+    float age = twig.age - wait;
+    float unfurl = smoothstep(0.0f, 0.8f, age);
+    float young = 1.0f - smoothstep(0.5f, 2.2f, age);
+    float span = (0.24f + 0.17f * trait(who, 53)) * unfurl
+                 * (1.0f - 0.2f * (float)(who >= 780)) * (1.0f - shed);
+    float side = (who & 1) ? 1.0f : -1.0f;
+    float flutter = 0.07f * sin(time * (3.0f + 2.0f * trait(who, 54))
+                                + 6.28f * trait(who, 55))
+                    + 0.25f * wind * trait(who, 56);
+    float open = twig.lean + flutter
+                 + side * (0.25f + (0.45f + 0.65f * trait(who, 57)) * unfurl);
+    float curl = side * (1.3f - unfurl);
+    float kind = trait(who, 58);
+    float depth = 0.10f + 0.06f * trait(who, 59);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    quibble_pcolor_rgba8888 green = qb_pcolor_rgba8888(0, 0, 0, 1, depth);
+
+    if (span > 0.003f){
+    @SCALL circle_chaos(36, qcam, green | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        float rib = fabs(pt.x);
+        float up = 0.5f * (1.0f - pt.y);
+        @VCALL pointed(pt | sharp = 1;);
+        @VCALL taper(pt | tip = 0.5;);
+        @VCALL sweep(pt | amount = curl;);
+        @VCALL stand(pt, stalk | height = span; width = 0.32 * span; lean = open;);
+        _clr = leaf_of(rib, up, kind, young, pt, lamp, glare, moonlight, depth);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+}
+
+/* Blossom: every thread draws one petal, or the middle, of one of 96
+   flowers: one at the tip of each of the last twigs and two more along it.
+   A petal is a disk squeezed to a point where it is attached and widened
+   at the top; five of them stand around the middle. Until `bloom` reaches
+   a flower (the lower ones first) it is a bud: short petals folded
+   together. */
+__poem blossoms(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+                float time, float grown, float wind, float bloom,
+                quibble_point_2D lamp, float glare, float moonlight){
+    int who = _idx % 96;
+    int part = (_idx / 96) % 6;
+    limb twig = limb_of(32 + who % 32, grown, wind);
+    float along = (who < 32) ? 1.08f : 0.25f + 0.6f * trait(who, 84);
+    float aside = (who < 32) ? 0.0f : ((who & 1) ? 0.09f : -0.09f);
+    quibble_point_2D place = limb_tip(twig, (along - 1.0f) * twig.length);
+    place.x += aside * cos(twig.lean);
+    place.y += aside * sin(twig.lean);
+
+    float budding = smoothstep(0.8f, 1.6f, twig.age);
+    float late = clamp((2.0f - place.y) / 6.5f, 0.0f, 1.0f)
+                 + 0.3f * trait(who, 80);
+    float opened = smoothstep(0.0f, 1.0f, 2.4f * bloom - 1.2f * late);
+    float span = budding * (0.045f + (0.10f + 0.04f * trait(who, 81))
+                                     * pop_up(opened));
+    float rock = 0.15f * sin(0.9f * time + 6.28f * trait(who, 82));
+    float around = twig.lean + rock
+                   + opened * 6.2832f * (float)part / 5.0f
+                   + (1.0f - opened) * 0.18f * ((float)part - 2.0f);
+    float fat = (0.26f + 0.24f * opened) * span;
+    float button = 0.30f * span * opened;
+
+    /* three kinds: pink, nearly white, lilac */
+    float3 hue = (float3)(1.00f, 0.60f, 0.76f);
+    if (who % 3 == 1){ hue = (float3)(1.00f, 0.88f, 0.90f); }
+    if (who % 3 == 2){ hue = (float3)(0.86f, 0.70f, 1.00f); }
+
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    float rank = 0.185f + 0.005f * (float)(who % 8);
+    quibble_pcolor_rgba8888 pink = qb_pcolor_rgba8888(0, 0, 0, 1, rank);
+    quibble_pcolor_rgba8888 gold = qb_pcolor_rgba8888(0, 0, 0, 1, 0.23);
+
+    if (budding > 0.0f && part < 5){
+    @SCALL circle_chaos(30, qcam, pink | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        @VCALL pointed(pt | sharp = 0.55;);
+        @VCALL taper(pt | tip = 1.7;);
+        @VCALL stand(pt, place | height = span; width = fat; lean = around;);
+
+        /* darker towards the middle of the flower */
+        float out = clamp(sqrt((pt.x - place.x) * (pt.x - place.x)
+                               + (pt.y - place.y) * (pt.y - place.y))
+                          / (span + 1e-4f), 0.0f, 1.0f);
+        float3 night = hue * (0.30f + 0.32f * out) * (1.0f + 0.7f * moonlight);
+        float3 sunny = mix(hue, (float3)(1.0f, 0.95f, 0.85f), 0.2f + 0.6f * out);
+        _clr = glow_paint(night, sunny, glow_reach(pt, lamp, glare, 3.6f)
+                                        + 0.35f * moonlight, rank);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    if (button > 0.002f && part == 5){
+    @SCALL circle_chaos(30, qcam, gold | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        @VCALL pose(pt, place | size = button;);
+        _clr = glow_paint((float3)(0.60f, 0.42f, 0.10f),
+                          (float3)(1.00f, 0.86f, 0.30f),
+                          glow_reach(pt, lamp, glare, 3.6f) + 0.5f * moonlight,
+                          0.23f);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+}
+
+/* Petals that let go: every thread draws one of 90, tumbling down from the
+   crown, swaying, turning over. `since` is how long ago the first one let
+   go. */
+__poem flurry(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+              float since, float wind, float moonlight){
+    int who = _idx % 90;
+    float mine = since - 5.0f * trait(who, 95);
+    float every = 5.5f + 3.5f * trait(who, 90);
+    float trips = mine / every;
+    int trip = (int)floor(trips);
+    float fall = trips - (float)trip;
+
+    quibble_point_2D from =
+        qb_point_2D(1.5f + 5.6f * (trait(who, 96 + trip % 8) - 0.5f),
+                    -3.4f + 2.2f * trait(who, 93));
+    float floor_y = ground_at(from.x) - 0.05f;
+    quibble_point_2D place;
+    place.x = from.x + 0.40f * sin(7.0f * fall + 6.28f * trait(who, 94))
+              + 0.5f * fall;
+    place.y = from.y + (floor_y - from.y) * fall;
+    float spin = 9.0f * fall + 6.28f * trait(who, 97);
+    float flip = 0.12f + 0.38f * fabs(cos(8.0f * fall + 6.28f * trait(who, 98)));
+    float span = 0.095f * clamp(12.0f * fall, 0.0f, 1.0f)
+                 * clamp(30.0f * (1.0f - fall), 0.0f, 1.0f);
+
+    float3 hue = (float3)(1.00f, 0.60f, 0.76f);
+    if (who % 3 == 1){ hue = (float3)(1.00f, 0.88f, 0.90f); }
+    if (who % 3 == 2){ hue = (float3)(0.86f, 0.70f, 1.00f); }
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    quibble_pcolor_rgba8888 pink = qb_pcolor_rgba8888(0, 0, 0, 1, 0.235);
+
+    if (mine > 0.0f){
+    @SCALL circle_chaos(24, qcam, pink | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        float up = 0.5f * (1.0f - pt.y);
+        @VCALL pointed(pt | sharp = 0.55;);
+        @VCALL taper(pt | tip = 1.7;);
+        @VCALL squash(pt, heart | sx = flip;);
+        @VCALL pose(pt, place | size = span; angle = spin;);
+        float3 shade = hue * (0.42f + 0.25f * up) * (1.0f + 0.6f * moonlight);
+        _clr = qb_pcolor_rgba8888(shade.x, shade.y, shade.z, 1, 0.235f);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+}
+
+/*----------------------------------------------------------------------------//
+    Nine of the flowers at the tips wake up.
+//----------------------------------------------------------------------------*/
+
+/* which twig the k-th of them sits on */
+int perch(int k){
+    return 32 + (7 * k + 3) % 32;
+}
+
+/* 0 asleep .. 1 awake: one after the other as `wake` goes from 0 to 1 */
+float awake_of(int k, float wake){
+    return clamp(9.0f * wake - (float)k * 0.85f, 0.0f, 1.0f);
+}
+
+/* Their bodies: disks of light, like the first one. */
+__poem friends(quibble_simple_camera qcam, __global uint *light,
+               float grown, float wind, float wake, float power){
+    int who = _idx % 9;
+    limb twig = limb_of(perch(who), grown, wind);
+    quibble_point_2D place = limb_tip(twig, 0.06f);
+    float awake = awake_of(who, wake);
+    float girth = (0.20f + 0.05f * trait(who, 5)) * pop_up(awake);
+    quibble_pcolor_rgba8888 tone = tone_of(perch(who));
+    quibble_point_2D heart = qb_point_2D(0, 0);
+
+    if (awake > 0.0f){
+    @SCALL circle_chaos(40, qcam, tone | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        @VCALL pinch(pt, heart | amount = 0.35;);
+        @VCALL pose(pt, place | size = girth;);
+        if (_i > 6){
+            glow_shine(pt, _clr, cam, light, power,
+                       0.03f * girth, 0.30f * girth, 0.10f, &qstate);
+        }
+    }
+    }
+}
+
+/* Their faces. They look at `friend` (the one who woke them), blink now and
+   then, and close their eyes when everything calms down. */
+__poem friend_faces(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+                    float time, float grown, float wind, float wake,
+                    quibble_point_2D friend, float calm){
+    quibble_pcolor_rgba8888 ink = qb_pcolor_rgba8888(0.16, 0.07, 0.10, 1, 0.3);
+    quibble_pcolor_rgba8888 white = qb_pcolor_rgba8888(1, 1, 1, 1, 0.5);
+    quibble_pcolor_rgba8888 dark = qb_pcolor_rgba8888(0.10, 0.04, 0.09, 1, 0.7);
+    quibble_pcolor_rgba8888 glint = qb_pcolor_rgba8888(1, 1, 1, 1, 0.9);
+
+    int who = (_idx >> 1) % 9;
+    float side = (_idx & 1) ? 1.0f : -1.0f;
+    limb twig = limb_of(perch(who), grown, wind);
+    quibble_point_2D place = limb_tip(twig, 0.06f);
+    float awake = awake_of(who, wake);
+    float girth = (0.20f + 0.05f * trait(who, 5)) * pop_up(awake);
+
+    float away = sqrt((friend.x - place.x) * (friend.x - place.x)
+                      + (friend.y - place.y) * (friend.y - place.y)) + 1e-3f;
+    quibble_point_2D gaze = qb_point_2D((friend.x - place.x) / away,
+                                        (friend.y - place.y) / away);
+
+    float open = clamp((awake - 0.55f) / 0.3f, 0.0f, 1.0f);
+    float every = 2.6f + 2.5f * trait(who, 8);
+    float beat = time / every + trait(who, 9);
+    beat = (beat - floor(beat)) * every;
+    open *= 1.0f - clamp(1.0f - fabs(beat - 0.12f) / 0.10f, 0.0f, 1.0f);
+    open *= 1.0f - clamp(1.7f * calm - 0.7f * trait(who, 10), 0.0f, 1.0f);
+
+    quibble_point_2D eye = qb_point_2D(0.37f * side, -0.16f);
+    quibble_point_2D pupil = qb_point_2D(eye.x + 0.085f * gaze.x,
+                                         eye.y + 0.10f * gaze.y);
+    quibble_point_2D spark = qb_point_2D(pupil.x - 0.075f, pupil.y - 0.085f);
+    quibble_point_2D lips = qb_point_2D(0, 0.47f);
+    float lid = max(open, 0.07f);
+    float lash = -1.5f * (1.0f - open);
+
+    if (awake > 0.4f){
+    {
+    @SCALL circle_chaos(30, qcam, ink | location = eye; radius = 0.33;){
+        quibble_point_2D pt = _pt;
+        @VCALL squash(pt, eye | sx = 0.86; sy = lid;);
+        @VCALL bend(pt, eye | curve = lash;);
+        @VCALL pose(pt, place | size = girth;);
+        if (_i > 6){ histogram_output_prgba8888(pt, _clr, cam, qps); }
+    }
+    }
+    {
+    @SCALL circle_chaos(30, qcam, white | location = eye; radius = 0.27;){
+        quibble_point_2D pt = _pt;
+        @VCALL squash(pt, eye | sx = 0.85; sy = lid;);
+        @VCALL bend(pt, eye | curve = lash;);
+        @VCALL pose(pt, place | size = girth;);
+        if (_i > 6 && open > 0.12f){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    {
+    @SCALL circle_chaos(30, qcam, dark | location = pupil; radius = 0.175;){
+        quibble_point_2D pt = _pt;
+        float px = (pt.x - eye.x) / (0.27f * 0.85f);
+        float py = (pt.y - eye.y) / 0.27f;
+        @VCALL squash(pt, eye | sy = lid;);
+        @VCALL bend(pt, eye | curve = lash;);
+        @VCALL pose(pt, place | size = girth;);
+        if (_i > 6 && px * px + py * py < 1.0f){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    {
+    @SCALL circle_chaos(30, qcam, glint | location = spark; radius = 0.07;){
+        quibble_point_2D pt = _pt;
+        @VCALL squash(pt, eye | sy = lid;);
+        @VCALL pose(pt, place | size = girth;);
+        if (_i > 6 && open > 0.35f){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    {
+    @SCALL rectangle_chaos(30, qcam, ink | location = lips; scale_x = 0.22; scale_y = 0.04;){
+        quibble_point_2D pt = _pt;
+        @VCALL bend(pt, lips | curve = 2.0;);
+        @VCALL pose(pt, place | size = girth;);
+        if (_i > 6){ histogram_output_prgba8888(pt, _clr, cam, qps); }
+    }
+    }
+    }
+}
+
+#endif

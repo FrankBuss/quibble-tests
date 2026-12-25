@@ -1,0 +1,154 @@
+#ifndef MOVES_QBL
+#define MOVES_QBL
+
+@include "QB/points.qbl"
+@include "QB/chaos.qbl"
+
+/*----------------------------------------------------------------------------//
+    moves: small verses that edit the working point `pt`.
+
+    Inside a stanza body, start with `quibble_point_2D pt = _pt;` and call any
+    of these. Whatever has happened to `pt` by the time you write `_pt = pt;`
+    feeds back into the chaos game (that is what makes a fractal flame);
+    whatever comes after only poses the point for drawing.
+//----------------------------------------------------------------------------*/
+
+__verse shift(quibble_point_2D pt | float dx = 0; float dy = 0;){
+    pt.x += dx;
+    pt.y += dy;
+}
+
+__verse grow(quibble_point_2D pt, quibble_point_2D pivot | float by = 1;){
+    pt.x = pivot.x + (pt.x - pivot.x) * by;
+    pt.y = pivot.y + (pt.y - pivot.y) * by;
+}
+
+__verse squash(quibble_point_2D pt, quibble_point_2D pivot |
+               float sx = 1; float sy = 1;){
+    pt.x = pivot.x + (pt.x - pivot.x) * sx;
+    pt.y = pivot.y + (pt.y - pivot.y) * sy;
+}
+
+__verse turn(quibble_point_2D pt, quibble_point_2D pivot | float angle = 0;){
+    float tux = pt.x - pivot.x;
+    float tuy = pt.y - pivot.y;
+    pt.x = pivot.x + tux * cos(angle) - tuy * sin(angle);
+    pt.y = pivot.y + tux * sin(angle) + tuy * cos(angle);
+}
+
+/* rotate more the further out the point is */
+__verse twist(quibble_point_2D pt, quibble_point_2D pivot |
+              float amount = 0; float reach = 1;){
+    float twx = (pt.x - pivot.x) / reach;
+    float twy = (pt.y - pivot.y) / reach;
+    float twa = amount * (twx * twx + twy * twy);
+    pt.x = pivot.x + reach * (twx * cos(twa) - twy * sin(twa));
+    pt.y = pivot.y + reach * (twx * sin(twa) + twy * cos(twa));
+}
+
+__verse wave(quibble_point_2D pt, quibble_point_2D pivot |
+             float amount = 0; float freq = 3; float reach = 1;){
+    float wvx = (pt.x - pivot.x) / reach;
+    float wvy = (pt.y - pivot.y) / reach;
+    pt.x += reach * amount * sin(freq * wvy);
+    pt.y += reach * amount * sin(freq * wvx);
+}
+
+/* pull points towards the pivot (amount > 0) or push them out (amount < 0) */
+__verse pinch(quibble_point_2D pt, quibble_point_2D pivot |
+              float amount = 0; float reach = 1;){
+    float pix = (pt.x - pivot.x) / reach;
+    float piy = (pt.y - pivot.y) / reach;
+    float pik = pow(pix * pix + piy * piy + 1e-9f, 0.5f * amount);
+    pt.x = pivot.x + reach * pix * pik;
+    pt.y = pivot.y + reach * piy * pik;
+}
+
+/* bend a flat shape into an arc: the ends rise (curve > 0) or drop */
+__verse bend(quibble_point_2D pt, quibble_point_2D pivot | float curve = 0;){
+    float bex = pt.x - pivot.x;
+    pt.y -= curve * bex * bex;
+}
+
+/* rotational symmetry: jump to a random one of `folds` equal turns */
+__verse fold(quibble_point_2D pt, quibble_point_2D pivot,
+             quibble_pcg_state qstate | int folds = 1;){
+    float foa = 2.0f * M_PI_F * (float)(pcg32(&qstate) % folds) / (float)folds;
+    float fox = pt.x - pivot.x;
+    float foy = pt.y - pivot.y;
+    pt.x = pivot.x + fox * cos(foa) - foy * sin(foa);
+    pt.y = pivot.y + fox * sin(foa) + foy * cos(foa);
+}
+
+/* go only part of the way: 0 leaves the point where it started, 1 is the
+   whole move */
+__verse ease(quibble_point_2D pt, quibble_point_2D start | float amount = 1;){
+    pt.x = start.x + (pt.x - start.x) * amount;
+    pt.y = start.y + (pt.y - start.y) * amount;
+}
+
+/* put a shape made around (0, 0) into the scene */
+__verse pose(quibble_point_2D pt, quibble_point_2D home |
+             float size = 1; float angle = 0;){
+    float pox = pt.x;
+    float poy = pt.y;
+    pt.x = home.x + size * (pox * cos(angle) - poy * sin(angle));
+    pt.y = home.y + size * (pox * sin(angle) + poy * cos(angle));
+}
+
+/*----------------------------------------------------------------------------//
+    Shapes that stand up. These expect the shape to sit in the square from
+    -1 to 1 (a rectangle_chaos with scale 1, or a circle_chaos of radius 1),
+    with y = 1 as its bottom and y = -1 as its top.
+//----------------------------------------------------------------------------*/
+
+/* narrow the top: at y = -1 the shape is `tip` times as wide, at y = 1 it
+   keeps its width. With tip = 0 this is pt.x *= 0.5 * (1 + pt.y), which
+   turns a disk into a drop and a rectangle into a blade of grass. */
+__verse taper(quibble_point_2D pt | float tip = 0;){
+    pt.x *= tip + (1.0f - tip) * 0.5f * (1.0f + pt.y);
+}
+
+/* widen the bottom, like the foot of a trunk */
+__verse flare(quibble_point_2D pt | float by = 0.5;){
+    float flt = 0.5f * (1.0f + pt.y);
+    pt.x *= 1.0f + by * flt * flt * flt * flt;
+}
+
+/* wobbly edges: shift sideways, back and forth on the way up */
+__verse wobble(quibble_point_2D pt | float amount = 0; float freq = 3;){
+    pt.x += amount * sin(freq * pt.y);
+}
+
+/* squeeze top and bottom to a point: a disk becomes a leaf */
+__verse pointed(quibble_point_2D pt | float sharp = 1;){
+    pt.x *= pow(max(1.0f - pt.y * pt.y, 0.0f), sharp);
+}
+
+/* push the top sideways, more the higher up: a curve */
+__verse sweep(quibble_point_2D pt | float amount = 0;){
+    float swt = 0.5f * (1.0f - pt.y);
+    pt.x += amount * swt * swt;
+}
+
+/* keep only a band at the rim of a disk of radius 1: a ring */
+__verse hollow(quibble_point_2D pt, quibble_point_2D pivot | float rim = 0.2;){
+    float hox = pt.x - pivot.x;
+    float hoy = pt.y - pivot.y;
+    float hor = sqrt(hox * hox + hoy * hoy) + 1e-6f;
+    float hok = (1.0f - rim * (1.0f - hor)) / hor;
+    pt.x = pivot.x + hox * hok;
+    pt.y = pivot.y + hoy * hok;
+}
+
+/* stand the shape on its bottom edge at `root`: `height` tall, `width` to
+   each side, leaning by `lean` (0 is straight up, positive to the right) */
+__verse stand(quibble_point_2D pt, quibble_point_2D root |
+              float height = 1; float width = 1; float lean = 0;){
+    float sta = 0.5f * (1.0f - pt.y) * height;
+    float stc = pt.x * width;
+    pt.x = root.x + sta * sin(lean) + stc * cos(lean);
+    pt.y = root.y - sta * cos(lean) + stc * sin(lean);
+}
+
+#endif

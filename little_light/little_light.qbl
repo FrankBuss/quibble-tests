@@ -1,0 +1,24 @@
+/*----------------------------------------------------------------------------//
+    Little Light
+
+    Everything in the film is a circle_chaos or a rectangle_chaos from
+    Quibble's own chaos.qbl with a few moves applied to it:
+
+        scribbles/moves.qbl      the moves (verses)
+        scribbles/glow.qbl       outputs that add light, and their tone curve
+        scribbles/many.qbl       one run of a poem, many things
+        scribbles/weather.qbl    hill, grass, clouds, rain, moon, stars
+        scribbles/tree.qbl       a tree that grows, and what it bears
+        scribbles/creature.qbl   the little light and its face
+        scribbles/dreams.qbl     what its shining looks like
+//----------------------------------------------------------------------------*/
+
+@include "QB/chaos.qbl"
+@include "QB/output.qbl"
+@include "scribbles/moves.qbl"
+@include "scribbles/glow.qbl"
+@include "scribbles/many.qbl"
+@include "scribbles/weather.qbl"
+@include "scribbles/tree.qbl"
+@include "scribbles/creature.qbl"
+@include "scribbles/dreams.qbl"

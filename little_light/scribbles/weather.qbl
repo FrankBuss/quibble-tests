@@ -1,0 +1,431 @@
+#ifndef WEATHER_QBL
+#define WEATHER_QBL
+
+@include "QB/chaos.qbl"
+@include "moves.qbl"
+
+/*----------------------------------------------------------------------------//
+    The hill and the sky above it: ground, grass, flowers, clouds, rain,
+    moon, stars.
+    Needs QB/chaos.qbl, QB/output.qbl, moves.qbl, glow.qbl and many.qbl.
+
+    y points down. The top of the hill is near y = 2.
+//----------------------------------------------------------------------------*/
+
+/* how far down the ground is at x */
+float ground_at(float x){
+    float gx = (x - 0.6f) / 13.0f;
+    return 5.2f - 3.2f * sqrt(max(1.0f - gx * gx, 0.0f));
+}
+
+/*----------------------------------------------------------------------------//
+    Solid things, drawn over the sky with a priority
+//----------------------------------------------------------------------------*/
+
+/* The hill: a rectangle as wide as the view with its top edge laid along
+   the ground. */
+__poem ground(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+              quibble_point_2D lamp, float glare, float moonlight){
+    float deep = 0.5f * max(qcam.world_position_y + qcam.world_size_y - 1.9f,
+                            0.1f);
+    float wide = 0.5f * qcam.world_size_x + 0.05f;
+    quibble_point_2D middle =
+        qb_point_2D(qcam.world_position_x + 0.5f * qcam.world_size_x, 0);
+    quibble_pcolor_rgba8888 earth = qb_pcolor_rgba8888(0, 0, 0, 1, 0.135);
+
+    @SCALL rectangle_chaos(40, qcam, earth | location = middle; scale_x = wide; scale_y = deep;){
+        quibble_point_2D pt = _pt;
+        float under = pt.y + deep;
+        pt.y = ground_at(pt.x) + under;
+
+        float top = exp(-6.0f * under);
+        float3 night = mix((float3)(0.020f, 0.036f, 0.050f),
+                           (float3)(0.040f, 0.085f, 0.085f), top);
+        night += moonlight * (0.3f + 0.7f * top) * (float3)(0.035f, 0.070f, 0.085f);
+        float3 sunny = mix((float3)(0.20f, 0.20f, 0.10f),
+                           (float3)(0.42f, 0.50f, 0.16f), top);
+        _clr = glow_paint(night, sunny, glow_reach(pt, lamp, glare, 1.9f),
+                          0.135f);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+}
+
+/* Grass: every thread draws one blade, a rectangle narrowed to a point and
+   bent by the wind. It grows where the little light has been (`lush` is how
+   far its doing reaches). Only the blades in view are drawn. */
+__poem grass(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+             float time, float wind, quibble_point_2D lamp, float glare,
+             float lush, float moonlight){
+    int first = (int)floor(qcam.world_position_x * 60.0f) - 2;
+    int count = (int)(qcam.world_size_x * 60.0f) + 4;
+    int who = first + _idx % count;
+
+    float bx = ((float)who + trait(who, 70)) / 60.0f;
+    quibble_point_2D sod = qb_point_2D(bx, ground_at(bx) + 0.04f);
+    float fed = clamp((lush - fabs(bx - lamp.x)) / 1.6f, 0.0f, 1.0f);
+    float tall = (0.07f + 0.09f * trait(who, 71))
+                 * (1.0f + 2.6f * fed * (0.4f + 0.6f * trait(who, 74)));
+    float thin = 0.012f + 0.010f * trait(who, 75);
+    float gust = wind + 0.6f * sin(1.1f * bx - 2.4f * time);
+    float lean_now = 0.7f * (trait(who, 72) - 0.5f)
+                     + gust * (0.16f + 0.20f * trait(who, 73));
+    float bow = 5.0f * (trait(who, 76) - 0.5f) + 7.0f * gust;
+    float depth = 0.165f + 0.015f * trait(who, 77);
+    quibble_pcolor_rgba8888 green = qb_pcolor_rgba8888(0, 0, 0, 1, depth);
+
+    @SCALL rectangle_chaos(16, qcam, green | scale_x = 1; scale_y = 1;){
+        quibble_point_2D pt = _pt;
+        float up = 0.5f * (1.0f - pt.y);
+        @VCALL taper(pt | tip = 0;);
+        @VCALL sweep(pt | amount = bow;);
+        @VCALL stand(pt, sod | height = tall; width = thin; lean = lean_now;);
+
+        float3 night = mix((float3)(0.035f, 0.080f, 0.080f),
+                           (float3)(0.070f, 0.170f, 0.140f), up);
+        night += moonlight * (0.25f + 0.75f * up) * (float3)(0.08f, 0.17f, 0.18f);
+        float3 sunny = mix((float3)(0.36f, 0.48f, 0.14f),
+                           (float3)(0.80f, 0.92f, 0.30f), up);
+        _clr = glow_paint(night, sunny, glow_reach(pt, lamp, glare, 2.0f),
+                          depth);
+        if (_i > 3){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+}
+
+/* Flowers in the grass: every thread draws one petal, the middle or the
+   stalk of one flower. Like the grass they come up where the little light
+   has been, a little later, and only those in view are drawn. */
+__poem meadow(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+              float time, float wind, quibble_point_2D lamp, float glare,
+              float lush, float moonlight){
+    int first = (int)floor(qcam.world_position_x * 2.5f) - 1;
+    int count = (int)(qcam.world_size_x * 2.5f) + 3;
+    int who = first + (_idx / 8) % count;
+    int part = _idx % 8;
+
+    float fx = ((float)who + 0.15f + 0.7f * trait(who, 110)) / 2.5f;
+    quibble_point_2D sod = qb_point_2D(fx, ground_at(fx) + 0.04f);
+    float fed = clamp((lush - fabs(fx - lamp.x) - 0.5f
+                       - 0.9f * trait(who, 111)) / 1.2f, 0.0f, 1.0f);
+    /* not where the tree stands, nor right in front of the little light */
+    if (fabs(fx - 0.9f) < 0.55f || fabs(fx - lamp.x) < 0.5f){
+        fed = 0.0f;
+    }
+    float tall = (0.20f + 0.24f * trait(who, 112)) * smoothstep(0.0f, 0.7f, fed);
+    float gust = wind + 0.6f * sin(1.1f * fx - 2.4f * time);
+    float lean_now = 0.35f * (trait(who, 113) - 0.5f) + 0.10f * gust;
+    quibble_point_2D head = qb_point_2D(sod.x + tall * sin(lean_now),
+                                        sod.y - tall * cos(lean_now));
+    float span = (0.060f + 0.035f * trait(who, 114))
+                 * pop_up(clamp((fed - 0.55f) / 0.45f, 0.0f, 1.0f));
+    float around = lean_now + 6.2832f * ((float)part + trait(who, 115)) / 5.0f;
+    float fat = 0.50f * span;
+    float button = 0.32f * span;
+
+    float3 hue = (float3)(1.00f, 0.95f, 0.90f);
+    switch (((who % 6) + 6) % 6){
+        case 1: hue = (float3)(1.00f, 0.85f, 0.30f); break;
+        case 2: hue = (float3)(1.00f, 0.55f, 0.70f); break;
+        case 3: hue = (float3)(0.75f, 0.62f, 1.00f); break;
+        case 4: hue = (float3)(1.00f, 0.50f, 0.35f); break;
+        case 5: hue = (float3)(0.55f, 0.80f, 1.00f); break;
+        default: break;
+    }
+    float rank = 0.185f + 0.005f * (float)(((who % 8) + 8) % 8);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    quibble_pcolor_rgba8888 stem = qb_pcolor_rgba8888(0, 0, 0, 1, 0.17);
+    quibble_pcolor_rgba8888 petal = qb_pcolor_rgba8888(0, 0, 0, 1, rank);
+    quibble_pcolor_rgba8888 gold = qb_pcolor_rgba8888(0, 0, 0, 1, 0.23);
+
+    if (tall > 0.004f && part > 5){
+    @SCALL rectangle_chaos(20, qcam, stem | scale_x = 1; scale_y = 1;){
+        quibble_point_2D pt = _pt;
+        @VCALL taper(pt | tip = 0.6;);
+        @VCALL stand(pt, sod | height = tall; width = 0.010; lean = lean_now;);
+        _clr = glow_paint((float3)(0.05f, 0.13f, 0.10f)
+                          + moonlight * (float3)(0.06f, 0.12f, 0.12f),
+                          (float3)(0.50f, 0.70f, 0.22f),
+                          glow_reach(pt, lamp, glare, 2.0f), 0.17f);
+        if (_i > 3){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    if (span > 0.003f && part < 5){
+    @SCALL circle_chaos(24, qcam, petal | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        @VCALL pointed(pt | sharp = 0.55;);
+        @VCALL taper(pt | tip = 1.7;);
+        @VCALL stand(pt, head | height = span; width = fat; lean = around;);
+
+        float out = clamp(sqrt((pt.x - head.x) * (pt.x - head.x)
+                               + (pt.y - head.y) * (pt.y - head.y))
+                          / (span + 1e-4f), 0.0f, 1.0f);
+        float3 night = hue * (0.26f + 0.26f * out) * (1.0f + 0.8f * moonlight);
+        float3 sunny = mix(hue, (float3)(1.0f, 0.96f, 0.88f), 0.1f + 0.5f * out);
+        _clr = glow_paint(night, sunny, glow_reach(pt, lamp, glare, 2.2f), rank);
+        if (_i > 3){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    if (span > 0.003f && part == 5){
+    @SCALL circle_chaos(24, qcam, gold | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        @VCALL pose(pt, head | size = button;);
+        _clr = glow_paint((float3)(0.50f, 0.36f, 0.10f),
+                          (float3)(1.00f, 0.84f, 0.28f),
+                          glow_reach(pt, lamp, glare, 2.2f) + 0.4f * moonlight,
+                          0.23f);
+        if (_i > 3){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+}
+
+/* Clouds: every thread draws one puff, a flattened disk; ten puffs in two
+   rows are a cloud, six clouds are the weather. `part` slides them off to
+   both sides. */
+__poem clouds(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+              float time, float part, quibble_point_2D moon_at,
+              float moonlight){
+    int who = _idx % 60;
+    int flock = who % 6;
+    int piece = who / 6;
+    float along = (float)(piece % 5) / 4.0f;
+    float row = (float)(piece / 5);
+    float way = (flock < 3) ? -1.0f : 1.0f;
+    float hump = sin(M_PI_F * along);
+
+    quibble_point_2D puff;
+    puff.x = -9.0f + 3.6f * (float)flock + 0.9f * trait(flock, 60)
+             + 3.6f * (along - 0.5f) + 0.4f * trait(who, 65) + 0.04f * time
+             + way * 14.0f * part * (0.7f + 0.3f * trait(flock, 63));
+    puff.y = -3.80f - 0.95f * row + 0.30f * trait(flock, 61)
+             - 0.30f * hump * trait(who, 62);
+    float girth = 0.75f + 0.45f * hump * (0.5f + 0.5f * trait(who, 64));
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    quibble_pcolor_rgba8888 grey = qb_pcolor_rgba8888(0, 0, 0, 1, 0.02);
+
+    @SCALL circle_chaos(60, qcam, grey | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        @VCALL squash(pt, heart | sx = 1.25; sy = 0.80;);
+        @VCALL pose(pt, puff | size = girth;);
+
+        float high = clamp((-2.9f - pt.y) / 1.8f, 0.0f, 1.0f);
+        float3 night = mix((float3)(0.060f, 0.068f, 0.115f),
+                           (float3)(0.110f, 0.125f, 0.200f), high);
+        float3 silver = (float3)(0.42f, 0.46f, 0.60f);
+        _clr = glow_paint(night, silver,
+                          glow_reach(pt, moon_at, 0.8f * moonlight, 2.6f),
+                          0.02f);
+        if (_i > 4){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+}
+
+/*----------------------------------------------------------------------------//
+    Things made of light
+//----------------------------------------------------------------------------*/
+
+/* Stars: every thread adds to one of 700. */
+__poem stars(quibble_simple_camera qcam, __global uint *light,
+             float time, float power){
+    int who = _idx % 700;
+    quibble_point_2D place = qb_point_2D(24.0f * (trait(who, 0) - 0.5f),
+                                         -7.0f + 10.0f * trait(who, 1));
+    float bright = trait(who, 2);
+    bright = 0.08f + 0.92f * bright * bright * bright;
+    float twinkle = 0.7f + 0.3f * sin(time * (1.0f + 3.0f * trait(who, 3))
+                                      + 6.28f * trait(who, 4));
+    float shine = power * bright * twinkle;
+    quibble_pcolor_rgba8888 pale = qb_pcolor_rgba8888(0.75, 0.82, 1.0, 1, 0);
+
+    @SCALL circle_chaos(12, qcam, pale | location = place; radius = 0.006;){
+        if (_i > 2){
+            glow_gauss(_pt, _clr, cam, light, shine, 0.007f, &qstate);
+            if (bright > 0.8f){
+                glow_star(_pt, _clr, cam, light, 0.4f * shine, 0.035f, 2,
+                          0.0f, &qstate);
+            }
+        }
+    }
+}
+
+/* The moon: a disk with three seas. */
+__poem moon(quibble_simple_camera qcam, __global uint *light,
+            quibble_point_2D place, float power){
+    quibble_pcolor_rgba8888 cream = qb_pcolor_rgba8888(1.0, 0.95, 0.80, 1, 0);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+
+    @SCALL circle_chaos(40, qcam, cream | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        float sea = 1.0f;
+        if ((pt.x + 0.32f) * (pt.x + 0.32f)
+            + (pt.y + 0.22f) * (pt.y + 0.22f) < 0.085f){ sea = 0.55f; }
+        if ((pt.x - 0.28f) * (pt.x - 0.28f)
+            + (pt.y - 0.12f) * (pt.y - 0.12f) < 0.045f){ sea = 0.60f; }
+        if ((pt.x + 0.05f) * (pt.x + 0.05f)
+            + (pt.y - 0.50f) * (pt.y - 0.50f) < 0.030f){ sea = 0.65f; }
+        @VCALL pose(pt, place | size = 0.62;);
+        if (_i > 4){
+            glow_shine(pt, _clr, cam, light, power * sea,
+                       0.006f, 0.55f, 0.05f, &qstate);
+        }
+    }
+}
+
+/* Rain: every thread adds to one of 260 drops. A drop is a disk with
+   pt.x *= 0.5 * (1 + pt.y), stretched, wobbling as it falls. Where it lands
+   (on the hill, or on the little light's head) it leaves a ring. Drops near
+   the little light take on colour. `shelter` is how many of the drops
+   falling on the tree's crown its leaves catch. */
+__poem rain(quibble_simple_camera qcam, __global uint *light,
+            float time, float power, float near_from, float near_to,
+            quibble_point_2D lamp, float lamp_size, float glare,
+            quibble_point_2D roof, float roof_wide, float roof_tall,
+            float shelter){
+    int who = _idx % 260;
+    float nearness = trait(who, 30);
+    float girth = 0.030f + 0.050f * nearness;
+    float speed = 3.4f + 3.6f * nearness;
+    float fallen = 9.6f * trait(who, 31) + speed * time;
+    int trip = (int)floor(fallen / 9.6f);
+
+    quibble_point_2D drop;
+    drop.y = -6.2f + fallen - 9.6f * (float)trip;
+    drop.x = -10.0f + 20.0f * trait(who, 32 + trip % 64) + 0.10f * drop.y;
+
+    float floor_y = ground_at(drop.x);
+    float over = (drop.x - lamp.x) / lamp_size;
+    if (fabs(over) < 0.97f){
+        floor_y = min(floor_y, lamp.y - lamp_size * sqrt(1.0f - over * over));
+    }
+
+    bool show = (nearness >= near_from && nearness < near_to);
+    float under = (drop.x - roof.x) / roof_wide;
+    if (fabs(under) < 1.0f && trait(who, 100 + trip % 64) < shelter
+        && drop.y > roof.y - roof_tall * sqrt(1.0f - under * under)){
+        show = false;
+    }
+
+    float shake = sin(9.0f * time + 6.28f * trait(who, 33));
+    float lit = clamp(glow_reach(drop, lamp, glare, 2.4f), 0.0f, 1.0f);
+    quibble_pcolor_rgba8888 water = qb_pcolor_rgba8888(0.60, 0.78, 1.0, 1, 0);
+    water = glow_ramp(water, tone_of(who), tone_of(who), 0.5f * lit);
+    float shine = power * (0.35f + 0.65f * nearness) * (1.0f + 2.5f * lit);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+
+    if (show && drop.y < floor_y){
+    @SCALL circle_chaos(20, qcam, water | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        float rim = pt.x * pt.x + pt.y * pt.y;
+        @VCALL taper(pt | tip = 0;);
+        @VCALL wobble(pt | amount = 0.10 * shake; freq = 3;);
+        @VCALL squash(pt, heart | sx = 1.0 - 0.12 * shake; sy = 1.9 + 0.25 * shake;);
+        @VCALL pose(pt, drop | size = girth;);
+        if (_i > 3){
+            glow_gauss(pt, _clr, cam, light,
+                       shine * (0.25f + 0.75f * rim * rim), 0.12f * girth,
+                       &qstate);
+        }
+    }
+    }
+    else if (show){
+        float age = (drop.y - floor_y) / speed;
+        float fade = 1.0f - age / 0.26f;
+        float ring = girth * (1.2f + 14.0f * age);
+        quibble_point_2D landing = qb_point_2D(drop.x, floor_y - 0.25f * ring);
+
+        if (fade > 0.0f){
+        @SCALL circle_chaos(20, qcam, water | location = heart; radius = 1;){
+            quibble_point_2D pt = _pt;
+            @VCALL hollow(pt, heart | rim = 0.25;);
+            @VCALL squash(pt, heart | sy = 0.30;);
+            @VCALL pose(pt, landing | size = ring;);
+            if (_i > 3){
+                glow_gauss(pt, _clr, cam, light, shine * fade, 0.10f * girth,
+                           &qstate);
+            }
+        }
+        }
+    }
+}
+
+/* One big drop, seen from close. `flat` is 0 while it falls and goes to 1
+   as it lands and spreads. */
+__poem drip(quibble_simple_camera qcam, __global uint *light,
+            quibble_point_2D drop, float girth, float shake, float flat,
+            float power){
+    quibble_pcolor_rgba8888 water = qb_pcolor_rgba8888(0.62, 0.82, 1.0, 1, 0);
+    quibble_pcolor_rgba8888 spark = qb_pcolor_rgba8888(1, 1, 1, 1, 0);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    quibble_point_2D sole = qb_point_2D(0, 1);
+
+    @SCALL circle_chaos(40, qcam, water | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        float rim = pt.x * pt.x + pt.y * pt.y;
+        float glint = ((pt.x + 0.30f) * (pt.x + 0.30f)
+                       + (pt.y - 0.25f) * (pt.y - 0.25f) < 0.045f) ? 1.0f : 0.0f;
+        @VCALL taper(pt | tip = flat;);
+        @VCALL wobble(pt | amount = 0.09 * shake; freq = 3;);
+        @VCALL squash(pt, sole | sx = 1.0 - 0.10 * shake + 0.9 * flat; sy = (1.8 + 0.2 * shake) * (1.0 - 0.8 * flat););
+        @VCALL pose(pt, drop | size = girth;);
+        if (glint > 0.5f){
+            _clr = spark;
+        }
+        if (_i > 4){
+            glow_gauss(pt, _clr, cam, light,
+                       power * (0.22f + 0.78f * rim * rim + 4.0f * glint),
+                       0.03f * girth, &qstate);
+        }
+    }
+}
+
+/* What a big drop leaves: a ring that widens, and beads thrown up and out.
+   `age` is the time since it landed. */
+__poem splash(quibble_simple_camera qcam, __global uint *light,
+              quibble_point_2D place, float age, float power){
+    quibble_pcolor_rgba8888 water = qb_pcolor_rgba8888(0.70, 0.86, 1.0, 1, 0);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    float fade = clamp(1.0f - age / 0.55f, 0.0f, 1.0f);
+    float ring = 0.10f + 1.3f * age;
+    quibble_point_2D brim = qb_point_2D(place.x, place.y - 0.10f * ring);
+
+    float way = ((float)(_idx % 7) - 3.0f) / 3.0f;
+    quibble_point_2D bead =
+        qb_point_2D(place.x + 0.95f * way * age,
+                    place.y - (1.7f - 0.6f * fabs(way)) * age
+                    + 3.4f * age * age);
+
+    {
+    @SCALL circle_chaos(24, qcam, water | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        @VCALL hollow(pt, heart | rim = 0.22;);
+        @VCALL squash(pt, heart | sy = 0.32;);
+        @VCALL pose(pt, brim | size = ring;);
+        if (_i > 3){
+            glow_gauss(pt, _clr, cam, light, power * fade, 0.008f, &qstate);
+        }
+    }
+    }
+    {
+    @SCALL circle_chaos(24, qcam, water | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        float rim = pt.x * pt.x + pt.y * pt.y;
+        @VCALL taper(pt | tip = 0.35;);
+        @VCALL pose(pt, bead | size = 0.035;);
+        if (_i > 3){
+            glow_gauss(pt, _clr, cam, light,
+                       power * fade * (0.4f + 0.6f * rim), 0.004f, &qstate);
+        }
+    }
+    }
+}
+
+#endif

@@ -1,0 +1,418 @@
+@include "QB/output.qbl"
+@include "QB/chaos.qbl"
+@include "qv_types.h"
+
+/*----------------------------------------------------------------------------//
+    helpers (plain OpenCL C)
+//----------------------------------------------------------------------------*/
+
+float qv_rand(quibble_pcg_state *s){
+    return (float)(pcg32(s) >> 8) * (1.0f / 16777216.0f);
+}
+
+/* One flame transform: affine part followed by a weighted blend of
+   nonlinear variations. */
+quibble_point_2D qv_apply(__global const qv_xform *X,
+                          quibble_point_2D p,
+                          quibble_pcg_state *s){
+    float x = X->a * p.x + X->b * p.y + X->c;
+    float y = X->d * p.x + X->e * p.y + X->f;
+    float r2 = x * x + y * y;
+    float r = sqrt(r2);
+    float th = atan2(y, x);
+    float ox = 0.0f;
+    float oy = 0.0f;
+    float w;
+
+    w = X->v[0];   /* linear */
+    if (w != 0.0f){ ox += w * x; oy += w * y; }
+
+    w = X->v[1];   /* sinusoidal */
+    if (w != 0.0f){ ox += w * sin(x); oy += w * sin(y); }
+
+    w = X->v[2];   /* spherical */
+    if (w != 0.0f){
+        float ir = 1.0f / (r2 + 1e-6f);
+        ox += w * x * ir; oy += w * y * ir;
+    }
+
+    w = X->v[3];   /* swirl */
+    if (w != 0.0f){
+        float sr = sin(r2);
+        float cr = cos(r2);
+        ox += w * (x * sr - y * cr); oy += w * (x * cr + y * sr);
+    }
+
+    w = X->v[4];   /* horseshoe */
+    if (w != 0.0f){
+        float ir = 1.0f / (r + 1e-6f);
+        ox += w * (x - y) * (x + y) * ir; oy += w * 2.0f * x * y * ir;
+    }
+
+    w = X->v[5];   /* polar */
+    if (w != 0.0f){ ox += w * th / M_PI_F; oy += w * (r - 1.0f); }
+
+    w = X->v[6];   /* handkerchief */
+    if (w != 0.0f){ ox += w * r * sin(th + r); oy += w * r * cos(th - r); }
+
+    w = X->v[7];   /* heart */
+    if (w != 0.0f){ ox += w * r * sin(th * r); oy -= w * r * cos(th * r); }
+
+    w = X->v[8];   /* disc */
+    if (w != 0.0f){
+        float t = th / M_PI_F;
+        ox += w * t * sin(M_PI_F * r); oy += w * t * cos(M_PI_F * r);
+    }
+
+    w = X->v[9];   /* spiral */
+    if (w != 0.0f){
+        float ir = 1.0f / (r + 1e-6f);
+        ox += w * (cos(th) + sin(r)) * ir; oy += w * (sin(th) - cos(r)) * ir;
+    }
+
+    w = X->v[10];  /* julia */
+    if (w != 0.0f){
+        float sq = sqrt(r);
+        float om = (pcg32(s) & 1) ? M_PI_F : 0.0f;
+        ox += w * sq * cos(th * 0.5f + om); oy += w * sq * sin(th * 0.5f + om);
+    }
+
+    w = X->v[11];  /* bubble */
+    if (w != 0.0f){
+        float k = 4.0f / (r2 + 4.0f);
+        ox += w * k * x; oy += w * k * y;
+    }
+
+    w = X->v[12];  /* ring: a random point on the unit circle */
+    if (w != 0.0f){
+        float a = qv_rand(s) * 2.0f * M_PI_F;
+        ox += w * cos(a); oy += w * sin(a);
+    }
+
+    w = X->v[13];  /* cylinder */
+    if (w != 0.0f){ ox += w * sin(x); oy += w * y; }
+
+    return qb_point_2D(ox, oy);
+}
+
+float3 qv_palette(__global const qv_flame *F, float c){
+    c = clamp(c, 0.0f, 1.0f) * (float)(QV_NPAL - 1);
+    int i = min((int)c, QV_NPAL - 2);
+    float t = c - (float)i;
+    float3 c0 = (float3)(F->pal[3 * i], F->pal[3 * i + 1], F->pal[3 * i + 2]);
+    float3 c1 = (float3)(F->pal[3 * i + 3], F->pal[3 * i + 4], F->pal[3 * i + 5]);
+    return mix(c0, c1, t);
+}
+
+float3 qv_bilerp(__global const float *buf, int w, int h, float fx, float fy){
+    fx = clamp(fx, 0.0f, (float)(w - 1));
+    fy = clamp(fy, 0.0f, (float)(h - 1));
+    int x0 = (int)fx;
+    int y0 = (int)fy;
+    int x1 = min(x0 + 1, w - 1);
+    int y1 = min(y0 + 1, h - 1);
+    float tx = fx - (float)x0;
+    float ty = fy - (float)y0;
+    float3 a = vload3(y0 * w + x0, buf);
+    float3 b = vload3(y0 * w + x1, buf);
+    float3 c = vload3(y1 * w + x0, buf);
+    float3 d = vload3(y1 * w + x1, buf);
+    return mix(mix(a, b, tx), mix(c, d, tx), ty);
+}
+
+float qv_hash(int x, int y, int f){
+    uint h = (uint)x * 374761393u + (uint)y * 668265263u + (uint)f * 2246822519u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h = h ^ (h >> 16);
+    return (float)(h & 0xffffff) / 16777216.0f;
+}
+
+/*----------------------------------------------------------------------------//
+    stanzas: point generators
+//----------------------------------------------------------------------------*/
+
+/* The flame chaos game. Every thread walks its own random orbit through the
+   transforms; the body given at the call site runs once per orbit step. */
+__stanza flame_chaos(int num_iterations, int num_skip,
+                     __global const qv_flame *F, int seed){
+
+    quibble_pcg_state fstate =
+        pcg32_init((unsigned long)_idx * 2654435761UL +
+                   (unsigned long)seed * 1000003UL);
+
+    float fsel = qv_rand(&fstate);
+    int fsym = (fsel < F->sym_mix) ? (int)F->sym_b : (int)F->sym_a;
+    int fmirror = (fsel < F->sym_mix) ? (int)F->mirror_b : (int)F->mirror_a;
+    int fnxf = (int)F->nxf;
+    float fccr = cos(F->cam_rot);
+    float fcsr = sin(F->cam_rot);
+
+    quibble_point_2D _fp = qb_point_2D(qv_rand(&fstate) * 2.0f - 1.0f,
+                                       qv_rand(&fstate) * 2.0f - 1.0f);
+    float _fc = qv_rand(&fstate);
+    int fskip = num_skip;
+
+    for (int _fi = 0; _fi < num_iterations; ++_fi){
+        float fpick = qv_rand(&fstate) * F->total_weight;
+        int fk = 0;
+        float facc = F->xf[0].weight;
+        while (fpick > facc && fk < fnxf - 1){
+            fk++;
+            facc += F->xf[fk].weight;
+        }
+
+        _fp = qv_apply(&F->xf[fk], _fp, &fstate);
+        _fc = _fc + (F->xf[fk].color - _fc) * F->xf[fk].cspeed;
+
+        if (fsym > 1){
+            float fang = 2.0f * M_PI_F * (float)(pcg32(&fstate) % fsym) /
+                         (float)fsym;
+            float fca = cos(fang);
+            float fsa = sin(fang);
+            _fp = qb_point_2D(_fp.x * fca - _fp.y * fsa,
+                              _fp.x * fsa + _fp.y * fca);
+        }
+        if (fmirror > 0 && (pcg32(&fstate) & 1)){
+            _fp.x = -_fp.x;
+        }
+
+        if (!(fabs(_fp.x) < 1e4f && fabs(_fp.y) < 1e4f)){
+            _fp = qb_point_2D(qv_rand(&fstate) * 2.0f - 1.0f,
+                              qv_rand(&fstate) * 2.0f - 1.0f);
+            fskip = _fi + num_skip;
+        }
+
+        quibble_point_2D _pp = _fp;
+        if (F->use_final > 0.5f){
+            _pp = qv_apply(&F->fin, _fp, &fstate);
+        }
+
+        float fx = _pp.x - F->cam_x;
+        float fy = _pp.y - F->cam_y;
+        _pp = qb_point_2D((fx * fccr - fy * fcsr) * F->cam_scale,
+                          -(fx * fcsr + fy * fccr) * F->cam_scale);
+
+        int _fplot = (_fi >= fskip);
+        __split_stanza();
+    }
+}
+
+/* Uniform samples along a list of line / arc strokes, with gaussian width.
+   prims: 8 floats each = type, p1..p5, unused, cumulative length. */
+__stanza stroke_chaos(int num_samples, __global const float *prims,
+                      int nprims, float thickness, int seed){
+
+    quibble_pcg_state gstate =
+        pcg32_init((unsigned long)_idx * 2246822519UL +
+                   (unsigned long)seed * 3266489917UL);
+    float gtotal = prims[8 * (nprims - 1) + 7];
+
+    for (int _gi = 0; _gi < num_samples; ++_gi){
+        float gu = qv_rand(&gstate) * gtotal;
+        int gk = 0;
+        while (gk < nprims - 1 && prims[8 * gk + 7] < gu){
+            gk++;
+        }
+        float gstart = (gk > 0) ? prims[8 * (gk - 1) + 7] : 0.0f;
+        float gt = (gu - gstart) / max(prims[8 * gk + 7] - gstart, 1e-6f);
+
+        quibble_point_2D _gp;
+        if (prims[8 * gk] < 0.5f){
+            _gp.x = mix(prims[8 * gk + 1], prims[8 * gk + 3], gt);
+            _gp.y = mix(prims[8 * gk + 2], prims[8 * gk + 4], gt);
+        }
+        else {
+            float gang = mix(prims[8 * gk + 4], prims[8 * gk + 5], gt);
+            _gp.x = prims[8 * gk + 1] + prims[8 * gk + 3] * cos(gang);
+            _gp.y = prims[8 * gk + 2] + prims[8 * gk + 3] * sin(gang);
+        }
+
+        float gr1 = qv_rand(&gstate) + 1e-7f;
+        float gr2 = qv_rand(&gstate);
+        float grad = thickness * sqrt(-2.0f * log(gr1));
+        _gp.x += grad * cos(2.0f * M_PI_F * gr2);
+        _gp.y += grad * sin(2.0f * M_PI_F * gr2);
+        _gp.y = -_gp.y;
+
+        __split_stanza();
+    }
+}
+
+/*----------------------------------------------------------------------------//
+    verses: what happens to each point
+//----------------------------------------------------------------------------*/
+
+__verse splat(quibble_point_2D _pp, float _fc, __global uint *acc,
+              quibble_simple_camera acam, __global const qv_flame *F){
+    int sbin = qb_find_bin(_pp.x, _pp.y, acam);
+    if (sbin >= 0){
+        float3 scol = qv_palette(F, _fc);
+        atomic_add(&acc[4 * sbin], (uint)(scol.x * 255.0f + 0.5f));
+        atomic_add(&acc[4 * sbin + 1], (uint)(scol.y * 255.0f + 0.5f));
+        atomic_add(&acc[4 * sbin + 2], (uint)(scol.z * 255.0f + 0.5f));
+        atomic_inc(&acc[4 * sbin + 3]);
+    }
+}
+
+__verse text_splat(quibble_point_2D _gp, __global uint *tacc,
+                   quibble_simple_camera tcam){
+    int tbin = qb_find_bin(_gp.x, _gp.y, tcam);
+    if (tbin >= 0){
+        atomic_inc(&tacc[tbin]);
+    }
+}
+
+/*----------------------------------------------------------------------------//
+    poems: the kernels
+//----------------------------------------------------------------------------*/
+
+/* Two flames at once: each thread follows FA or FB, chosen with probability
+   fmix, so a scene change is a dissolve made of points. */
+__poem flame_shader(__global uint *acc, quibble_simple_camera acam,
+                    __global const qv_flame *FA, __global const qv_flame *FB,
+                    float fmix, int num_iterations, int num_skip, int seed){
+    quibble_pcg_state mstate =
+        pcg32_init((unsigned long)_idx * 6364136223846793005UL +
+                   (unsigned long)seed * 1442695040888963407UL + 17UL);
+    __global const qv_flame *F = (qv_rand(&mstate) < fmix) ? FB : FA;
+    @SCALL flame_chaos(num_iterations, num_skip, F, seed){
+        if (_fplot){
+            @VCALL splat(_pp, _fc, acc, acam, F);
+        }
+    }
+}
+
+__poem glyph_shader(__global uint *tacc, quibble_simple_camera tcam,
+                    __global const float *prims, int nprims,
+                    float thickness, int num_samples, int seed){
+    @SCALL stroke_chaos(num_samples, prims, nprims, thickness, seed){
+        @VCALL text_splat(_gp, tacc, tcam);
+    }
+}
+
+/* log-density tone mapping of the supersampled histogram, plus the text layer */
+__poem tonemap(__global uint *acc, __global uint *tacc, __global float *hdr,
+               __global const qv_post *P, int out_w, int out_h, int ss){
+    if (_idx < out_w * out_h){
+        int tx = _idx % out_w;
+        int ty = _idx / out_w;
+        int aw = out_w * ss;
+        float n = 0.0f;
+        float3 sum = (float3)(0.0f);
+        for (int dy = 0; dy < ss; ++dy){
+            for (int dx = 0; dx < ss; ++dx){
+                int bi = 4 * ((ty * ss + dy) * aw + tx * ss + dx);
+                sum += (float3)((float)acc[bi], (float)acc[bi + 1],
+                                (float)acc[bi + 2]);
+                n += (float)acc[bi + 3];
+            }
+        }
+        float3 c = (float3)(0.0f);
+        if (n > 0.0f){
+            float3 mean = sum / (255.0f * n);
+            float al = P->bright * log1p(n * P->kexp);
+            float ag = pow(al, 1.0f / P->gamma);
+            c = mean * ag;
+            float hh = clamp((al - 1.0f) * P->hot, 0.0f, 1.0f);
+            c = mix(c, (float3)(ag), hh * 0.65f);
+        }
+        float tn = (float)tacc[_idx];
+        float ta = (1.0f - exp(-tn * P->text_k)) * P->text_alpha;
+        c += (float3)(P->text_r, P->text_g, P->text_b) * ta;
+        vstore3(c, _idx, hdr);
+    }
+}
+
+/* bright pass + 4x downsample for the glow */
+__poem bloom_down(__global float *hdr, __global float *gsrc,
+                  __global const qv_post *P, int out_w, int out_h){
+    int dw = out_w / 4;
+    int dh = out_h / 4;
+    if (_idx < dw * dh){
+        int dx = _idx % dw;
+        int dy = _idx / dw;
+        float3 s = (float3)(0.0f);
+        for (int j = 0; j < 4; ++j){
+            for (int i = 0; i < 4; ++i){
+                s += vload3((dy * 4 + j) * out_w + dx * 4 + i, hdr);
+            }
+        }
+        s *= 1.0f / 16.0f;
+        float l = max(s.x, max(s.y, s.z));
+        float k = max(l - P->bloom_thresh, 0.0f) / max(l, 1e-4f);
+        vstore3(s * k, _idx, gsrc);
+    }
+}
+
+__poem bloom_blur(__global float *bsrc, __global float *bdst,
+                  int bw, int bh, int horizontal, float sigma){
+    if (_idx < bw * bh){
+        int bx = _idx % bw;
+        int by = _idx / bw;
+        float3 s = (float3)(0.0f);
+        float ws = 0.0f;
+        int rad = (int)(sigma * 2.5f) + 1;
+        for (int k = -rad; k <= rad; ++k){
+            int sx = horizontal ? clamp(bx + k, 0, bw - 1) : bx;
+            int sy = horizontal ? by : clamp(by + k, 0, bh - 1);
+            float w = exp(-(float)(k * k) / (2.0f * sigma * sigma));
+            s += w * vload3(sy * bw + sx, bsrc);
+            ws += w;
+        }
+        vstore3(s / ws, _idx, bdst);
+    }
+}
+
+/* final grade: chromatic aberration, glow, background, filmic curve,
+   vignette, grain, fades and letterbox */
+__poem composite(__global float *hdr, __global float *glow_s,
+                 __global float *glow_w, quibble_pixels_rgba8888 qps,
+                 __global const qv_post *P, int frame){
+    int out_w = qps_width;
+    int out_h = qps_height;
+    if (_idx < out_w * out_h){
+        int x = _idx % out_w;
+        int y = _idx / out_w;
+        float u = ((float)x + 0.5f) / (float)out_w - 0.5f;
+        float v = (((float)y + 0.5f) / (float)out_h - 0.5f) *
+                  (float)out_h / (float)out_w;
+        float rr = sqrt(u * u + v * v);
+
+        float ox = u * P->ca * (float)out_w;
+        float oy = v * P->ca * (float)out_w;
+        float3 c;
+        c.x = qv_bilerp(hdr, out_w, out_h, (float)x + ox, (float)y + oy).x;
+        c.y = vload3(_idx, hdr).y;
+        c.z = qv_bilerp(hdr, out_w, out_h, (float)x - ox, (float)y - oy).z;
+
+        int dw = out_w / 4;
+        int dh = out_h / 4;
+        float gx = ((float)x + 0.5f) / 4.0f - 0.5f;
+        float gy = ((float)y + 0.5f) / 4.0f - 0.5f;
+        float3 g = 0.55f * qv_bilerp(glow_s, dw, dh, gx, gy) +
+                   0.45f * qv_bilerp(glow_w, dw, dh, gx, gy);
+        c += g * P->bloom;
+
+        c += (float3)(P->bg_r, P->bg_g, P->bg_b) * exp(-rr * rr * 4.0f);
+        c += (float3)(P->flash);
+
+        c = (float3)(1.0f) - exp(-c * P->exposure);
+
+        float l = dot(c, (float3)(0.2126f, 0.7152f, 0.0722f));
+        c = mix((float3)(l), c, P->saturation);
+
+        c *= 1.0f - P->vignette * smoothstep(0.2f, 0.75f, rr);
+
+        float gn = qv_hash(x, y, frame) + qv_hash(x + 7, y + 13, frame + 1) - 1.0f;
+        c += gn * P->grain;
+
+        c *= P->fade;
+
+        float bar = (float)out_h * P->letterbox;
+        if ((float)y < bar || (float)y >= (float)out_h - bar){
+            c = (float3)(0.0f);
+        }
+
+        qps[_idx] = qb_color_rgba8888(c.x, c.y, c.z, 1.0f);
+    }
+}

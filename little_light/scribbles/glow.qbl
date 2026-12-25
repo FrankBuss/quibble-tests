@@ -1,0 +1,219 @@
+#ifndef GLOW_QBL
+#define GLOW_QBL
+
+@include "QB/chaos.qbl"
+
+/*----------------------------------------------------------------------------//
+    glow: outputs that add light instead of overwriting pixels.
+
+    Include "QB/output.qbl" before this file. (It holds a poem, clear_bg, and
+    a scribble with a poem in it can only be included once per program, so
+    this file does not include it again.)
+
+    The target is a "light table": four unsigned ints per camera bin
+    (red, green, blue, weight). Every glow_ function is a splat pattern: it
+    decides where one point lands and how much light it leaves there. The
+    develop poem turns the table into pixels with a log curve (the fractal
+    flame tone mapping of Scott Draves).
+
+    power: 1 is a normal point, 0 leaves nothing; steps of 1/64.
+//----------------------------------------------------------------------------*/
+
+/* one point, one bin */
+void glow_dot(quibble_point_2D pt, quibble_pcolor_rgba8888 color,
+              quibble_simple_camera qcam, __global uint *light, float power){
+    int bin = qb_find_bin(pt.x, pt.y, qcam);
+    uint weight = (uint)(64.0f * power + 0.5f);
+    if (bin >= 0 && weight > 0){
+        atomic_add(&light[4 * bin], weight * (uint)color.red);
+        atomic_add(&light[4 * bin + 1], weight * (uint)color.green);
+        atomic_add(&light[4 * bin + 2], weight * (uint)color.blue);
+        atomic_add(&light[4 * bin + 3], weight);
+    }
+}
+
+/* gaussian splat: the point lands a random, normally distributed step away */
+void glow_gauss(quibble_point_2D pt, quibble_pcolor_rgba8888 color,
+                quibble_simple_camera qcam, __global uint *light, float power,
+                float sigma, quibble_pcg_state *dice){
+    float gr = sigma * sqrt(-2.0f * log(fpcg32(dice) + 1e-7f));
+    float ga = 2.0f * M_PI_F * fpcg32(dice);
+    pt.x += gr * cos(ga);
+    pt.y += gr * sin(ga);
+    glow_dot(pt, color, qcam, light, power);
+}
+
+/* long-tailed splat: most points stay close, a few travel far (lens bloom) */
+void glow_halo(quibble_point_2D pt, quibble_pcolor_rgba8888 color,
+               quibble_simple_camera qcam, __global uint *light, float power,
+               float reach, quibble_pcg_state *dice){
+    float hu = fpcg32(dice);
+    float hr = reach * min(sqrt(hu / (1.0f - hu + 1e-6f)), 12.0f);
+    float ha = 2.0f * M_PI_F * fpcg32(dice);
+    pt.x += hr * cos(ha);
+    pt.y += hr * sin(ha);
+    glow_dot(pt, color, qcam, light, power);
+}
+
+/* star splat: the point slides along one of a few arms (diffraction spikes) */
+void glow_star(quibble_point_2D pt, quibble_pcolor_rgba8888 color,
+               quibble_simple_camera qcam, __global uint *light, float power,
+               float length, int arms, float tilt, quibble_pcg_state *dice){
+    float sa = tilt + M_PI_F * (float)(pcg32(dice) % arms) / (float)arms;
+    float sd = -length * log(fpcg32(dice) + 1e-7f);
+    if (pcg32(dice) & 1){
+        sd = -sd;
+    }
+    pt.x += sd * cos(sa);
+    pt.y += sd * sin(sa);
+    glow_dot(pt, color, qcam, light, power);
+}
+
+/* the usual pair for something that shines: a slightly soft point, and a
+   faint second one thrown wide for the bloom around it */
+void glow_shine(quibble_point_2D pt, quibble_pcolor_rgba8888 color,
+                quibble_simple_camera qcam, __global uint *light, float power,
+                float soft, float reach, float bloom, quibble_pcg_state *dice){
+    glow_gauss(pt, color, qcam, light, power, soft, dice);
+    glow_halo(pt, color, qcam, light, power * bloom, reach, dice);
+}
+
+/* colour somewhere between three stops, t from 0 to 1 */
+quibble_pcolor_rgba8888 glow_ramp(quibble_pcolor_rgba8888 c0,
+                                  quibble_pcolor_rgba8888 c1,
+                                  quibble_pcolor_rgba8888 c2, float t){
+    quibble_pcolor_rgba8888 from = c0;
+    quibble_pcolor_rgba8888 to = c1;
+    float f = 2.0f * clamp(t, 0.0f, 1.0f);
+    if (f > 1.0f){
+        from = c1;
+        to = c2;
+        f -= 1.0f;
+    }
+    quibble_pcolor_rgba8888 out = from;
+    out.red = (unsigned char)mix((float)from.red, (float)to.red, f);
+    out.green = (unsigned char)mix((float)from.green, (float)to.green, f);
+    out.blue = (unsigned char)mix((float)from.blue, (float)to.blue, f);
+    return out;
+}
+
+__poem wipe(__global uint *light, int num_bins){
+    if (_idx < num_bins){
+        light[4 * _idx] = 0;
+        light[4 * _idx + 1] = 0;
+        light[4 * _idx + 2] = 0;
+        light[4 * _idx + 3] = 0;
+    }
+}
+
+/* how much of a lamp's light reaches a place: `glare` right beside it,
+   fading over `reach` */
+float glow_reach(quibble_point_2D at, quibble_point_2D lamp, float glare,
+                 float reach){
+    float grx = at.x - lamp.x;
+    float gry = at.y - lamp.y;
+    return glare * exp(-(grx * grx + gry * gry) / (reach * reach));
+}
+
+/* the colour of something solid: `dark` with no light on it, `lit` with */
+quibble_pcolor_rgba8888 glow_paint(float3 dark, float3 lit, float amount,
+                                   float priority){
+    float3 paint = mix(dark, lit, clamp(amount, 0.0f, 1.0f));
+    return qb_pcolor_rgba8888(paint.x, paint.y, paint.z, 1, priority);
+}
+
+/* what one bin of the light table looks like: brightness follows the log of
+   how much landed there, the colour is the average of what landed */
+float3 glow_tone(__global uint *light, int bin, float exposure, float gamma){
+    float3 tone = (float3)(0.0f, 0.0f, 0.0f);
+    float weight = (float)light[4 * bin + 3];
+    if (weight > 0){
+        float level = log1p(weight * exposure / 64.0f);
+        float lit = pow(level, 1.0f / gamma);
+        float hot = clamp((level - 1.0f) * 0.45f, 0.0f, 1.0f) * 0.65f;
+        float scale = lit / (255.0f * weight);
+        tone.x = mix((float)light[4 * bin] * scale, lit, hot);
+        tone.y = mix((float)light[4 * bin + 1] * scale, lit, hot);
+        tone.z = mix((float)light[4 * bin + 2] * scale, lit, hot);
+    }
+    return 1.0f - exp(-1.25f * tone);
+}
+
+/* light table -> pixels, over a night sky. Anything drawn afterwards with a
+   priority above zero is in front of this light. */
+__poem develop(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+               __global uint *light, float exposure, float gamma,
+               float dusk, float moonlight){
+    quibble_point_2D here = qb_find_point_location(_idx, qcam);
+    int dbin = qb_find_bin(here.x, here.y, qcam);
+    float3 tone = (float3)(0.0f, 0.0f, 0.0f);
+    if (dbin >= 0){
+        tone = glow_tone(light, dbin, exposure, gamma);
+    }
+
+    /* the sky: lighter towards the horizon, darker in the corners */
+    float sky_u = (here.x - qcam.world_position_x) / qcam.world_size_x - 0.5f;
+    float sky_v = (here.y - qcam.world_position_y) / qcam.world_size_y - 0.5f;
+    float shade = 1.0f - 0.9f * (sky_u * sky_u + sky_v * sky_v);
+    float low = clamp(0.5f + 0.12f * here.y, 0.0f, 1.0f);
+    float3 sky = mix((float3)(0.014f, 0.018f, 0.050f),
+                     (float3)(0.060f, 0.055f, 0.120f), low);
+    sky += moonlight * mix((float3)(0.025f, 0.040f, 0.085f),
+                           (float3)(0.040f, 0.060f, 0.100f), low);
+    tone = 1.0f - (1.0f - tone) * (1.0f - dusk * shade * sky);
+
+    /* a grain of noise hides the steps of 8 bit colour */
+    quibble_pcg_state grain = pcg32_init((unsigned long)_idx * 7919UL + 17UL);
+    float jitter = (fpcg32(&grain) - 0.5f) / 255.0f;
+
+    quibble_pcolor_rgba8888 developed =
+        qb_pcolor_rgba8888(tone.x + jitter, tone.y + jitter, tone.z + jitter,
+                           1, 0);
+    histogram_overwrite_prgba8888(here, developed, qcam, qps);
+}
+
+/* light table -> on top of the pixels that are there: light in front of the
+   solid things. Priorities stay as they are. */
+__poem overlay(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+               __global uint *light, float exposure, float gamma){
+    if (_idx < qps_width * qps_height){
+        float3 tone = glow_tone(light, _idx, exposure, gamma);
+        float3 under = (float3)((float)qps[_idx].red, (float)qps[_idx].green,
+                                (float)qps[_idx].blue) / 255.0f;
+        float3 both = 1.0f - (1.0f - under) * (1.0f - tone);
+        qps[_idx].red = qb_color_clamp(both.x, 0, 1);
+        qps[_idx].green = qb_color_clamp(both.y, 0, 1);
+        qps[_idx].blue = qb_color_clamp(both.z, 0, 1);
+    }
+}
+
+/* average 2 x 2 bins of a big picture into one bin of a small one, to smooth
+   the hard edges that the priority outputs leave; fade 0 is black */
+__poem shrink(quibble_pixels_prgba8888 big, quibble_pixels_prgba8888 qps,
+              float fade){
+    if (_idx < qps_width * qps_height){
+        int sx = 2 * (_idx % qps_width);
+        int sy = 2 * (_idx / qps_width);
+        float sred = 0;
+        float sgreen = 0;
+        float sblue = 0;
+        for (int j = 0; j < 2; ++j){
+            for (int i = 0; i < 2; ++i){
+                int from = (sy + j) * big_width + sx + i;
+                if (from == 0){
+                    from = 1;
+                }
+                sred += (float)big[from].red;
+                sgreen += (float)big[from].green;
+                sblue += (float)big[from].blue;
+            }
+        }
+        qps[_idx].red = (unsigned char)(0.25f * fade * sred + 0.5f);
+        qps[_idx].green = (unsigned char)(0.25f * fade * sgreen + 0.5f);
+        qps[_idx].blue = (unsigned char)(0.25f * fade * sblue + 0.5f);
+        qps[_idx].alpha = 255;
+        qps[_idx].priority = 0;
+    }
+}
+
+#endif

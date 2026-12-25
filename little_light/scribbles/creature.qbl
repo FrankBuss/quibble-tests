@@ -1,0 +1,143 @@
+#ifndef CREATURE_QBL
+#define CREATURE_QBL
+
+@include "QB/chaos.qbl"
+@include "moves.qbl"
+
+/*----------------------------------------------------------------------------//
+    The little light: a disk that glows, and a face.
+    Needs QB/chaos.qbl, QB/output.qbl, moves.qbl and glow.qbl.
+//----------------------------------------------------------------------------*/
+
+/* Everything the creature wears moves with its body: squash and stretch from
+   the feet (the body is a disk of radius 1 around (0, 0), y points down),
+   then out into the scene. */
+__verse wear(quibble_point_2D pt, quibble_point_2D home |
+             float size = 1; float angle = 0; float stretch = 1;){
+    float wex = pt.x / stretch;
+    float wey = 1.0f + (pt.y - 1.0f) * stretch;
+    pt.x = home.x + size * (wex * cos(angle) - wey * sin(angle));
+    pt.y = home.y + size * (wex * sin(angle) + wey * cos(angle));
+}
+
+/* The creature: a disk of light. */
+__poem body(quibble_simple_camera qcam, __global uint *light,
+            quibble_point_2D home, float big, float tilt, float tall,
+            quibble_pcolor_rgba8888 skin, float power){
+    quibble_point_2D heart = qb_point_2D(0, 0);
+
+    @SCALL circle_chaos(48, qcam, skin | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        @VCALL pinch(pt, heart | amount = 0.35;);
+        @VCALL wear(pt, home | size = big; angle = tilt; stretch = tall;);
+        if (_i > 8){
+            glow_shine(pt, _clr, cam, light, power,
+                       0.025f * big, 0.30f * big, 0.10f, &qstate);
+        }
+    }
+}
+
+/* Its face, drawn over the light. Higher priority covers lower. */
+__poem face(quibble_pixels_prgba8888 qps, quibble_simple_camera qcam,
+            quibble_point_2D home, float big, float tilt, float tall,
+            float open, float wide, float arc, quibble_point_2D gaze,
+            float smile, float gasp){
+    quibble_pcolor_rgba8888 ink = qb_pcolor_rgba8888(0.16, 0.07, 0.10, 1, 0.3);
+    quibble_pcolor_rgba8888 white = qb_pcolor_rgba8888(1, 1, 1, 1, 0.5);
+    quibble_pcolor_rgba8888 dark = qb_pcolor_rgba8888(0.10, 0.04, 0.09, 1, 0.7);
+    quibble_pcolor_rgba8888 glint = qb_pcolor_rgba8888(1, 1, 1, 1, 0.9);
+    quibble_pcolor_rgba8888 blush = qb_pcolor_rgba8888(1.0, 0.30, 0.38, 0.4, 0.26);
+
+    /* every thread draws one side of the face */
+    float side = (_idx & 1) ? 1.0f : -1.0f;
+    quibble_point_2D eye = qb_point_2D(0.37f * side, -0.16f);
+    quibble_point_2D pupil = qb_point_2D(eye.x + 0.085f * gaze.x,
+                                         eye.y + 0.10f * gaze.y);
+    quibble_point_2D spark = qb_point_2D(pupil.x - 0.075f, pupil.y - 0.085f);
+    float spark_size = 0.068f;
+    if (_idx & 2){
+        spark = qb_point_2D(pupil.x + 0.07f, pupil.y + 0.075f);
+        spark_size = 0.032f;
+    }
+    quibble_point_2D cheek = qb_point_2D(0.66f * side, 0.22f);
+    quibble_point_2D lips = qb_point_2D(0, 0.47f);
+
+    float lid = max(open, 0.07f) * wide;
+    float lash = (1.0f - open) * arc;
+    /* the mouth: a bent bar, or an "o" that flattens into it */
+    float grin = 0.25f * clamp(1.0f - 1.6f * gasp, 0.0f, 1.0f) + 0.001f;
+    float round = 0.13f * (0.55f + 0.45f * gasp);
+    float curl = 2.2f * smile;
+
+    {
+    @SCALL circle_chaos(40, qcam, ink | location = eye; radius = 0.315;){
+        quibble_point_2D pt = _pt;
+        @VCALL squash(pt, eye | sx = 0.86 * wide; sy = lid;);
+        @VCALL bend(pt, eye | curve = lash;);
+        @VCALL wear(pt, home | size = big; angle = tilt; stretch = tall;);
+        if (_i > 8){ histogram_output_prgba8888(pt, _clr, cam, qps); }
+    }
+    }
+    {
+    @SCALL circle_chaos(40, qcam, white | location = eye; radius = 0.27;){
+        quibble_point_2D pt = _pt;
+        @VCALL squash(pt, eye | sx = 0.85 * wide; sy = lid;);
+        @VCALL bend(pt, eye | curve = lash;);
+        @VCALL wear(pt, home | size = big; angle = tilt; stretch = tall;);
+        if (_i > 8 && open > 0.12f){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    {
+    @SCALL circle_chaos(40, qcam, dark | location = pupil; radius = 0.175;){
+        quibble_point_2D pt = _pt;
+        float px = (pt.x - eye.x) / (0.27f * 0.85f);
+        float py = (pt.y - eye.y) / 0.27f;
+        @VCALL squash(pt, eye | sx = wide; sy = lid;);
+        @VCALL bend(pt, eye | curve = lash;);
+        @VCALL wear(pt, home | size = big; angle = tilt; stretch = tall;);
+        if (_i > 8 && px * px + py * py < 1.0f){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    {
+    @SCALL circle_chaos(40, qcam, glint | location = spark; radius = spark_size;){
+        quibble_point_2D pt = _pt;
+        @VCALL squash(pt, eye | sx = wide; sy = lid;);
+        @VCALL wear(pt, home | size = big; angle = tilt; stretch = tall;);
+        if (_i > 8 && open > 0.35f){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    {
+    @SCALL circle_chaos(40, qcam, blush | location = cheek; radius = 0.15;){
+        quibble_point_2D pt = _pt;
+        @VCALL squash(pt, cheek | sx = 1.15; sy = 0.75;);
+        @VCALL wear(pt, home | size = big; angle = tilt; stretch = tall;);
+        if (_i > 8){ histogram_output_prgba8888(pt, _clr, cam, qps); }
+    }
+    }
+    {
+    @SCALL rectangle_chaos(40, qcam, ink | location = lips; scale_x = grin; scale_y = 0.035;){
+        quibble_point_2D pt = _pt;
+        @VCALL bend(pt, lips | curve = curl;);
+        @VCALL wear(pt, home | size = big; angle = tilt; stretch = tall;);
+        if (_i > 8 && gasp < 0.6f){
+            histogram_output_prgba8888(pt, _clr, cam, qps);
+        }
+    }
+    }
+    if (gasp > 0.02f){
+    @SCALL circle_chaos(40, qcam, ink | location = lips; radius = round;){
+        quibble_point_2D pt = _pt;
+        @VCALL squash(pt, lips | sx = 0.85 + 0.7 * (1.0 - gasp); sy = 1.1 * gasp;);
+        @VCALL wear(pt, home | size = big; angle = tilt; stretch = tall;);
+        if (_i > 8){ histogram_output_prgba8888(pt, _clr, cam, qps); }
+    }
+    }
+}
+
+#endif

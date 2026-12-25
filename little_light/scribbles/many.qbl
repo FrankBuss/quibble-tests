@@ -1,0 +1,41 @@
+#ifndef MANY_QBL
+#define MANY_QBL
+
+@include "QB/chaos.qbl"
+
+/*----------------------------------------------------------------------------//
+    many: one run of a poem can draw a lot of things at once.
+
+    Give every thread a number of its own (int who = _idx % HOW_MANY), work
+    out where *its* thing is, how big, how old, and hand that to the stanza
+    as kwargs. The stanza stays the same; the leaves, blades of grass and
+    raindrops differ.
+//----------------------------------------------------------------------------*/
+
+/* a number from 0 to 1 that belongs to thing `who`; `which` picks one of
+   as many such numbers as you need */
+float trait(int who, int which){
+    quibble_pcg_state ts = pcg32_init((unsigned long)who * 977UL
+                                      + (unsigned long)which * 131071UL + 5UL);
+    pcg32(&ts);
+    return fpcg32(&ts);
+}
+
+/* from 0 to 1 with a little bounce on the way: how things pop up */
+float pop_up(float t){
+    return t * t * (3.0f - 2.0f * t) * (1.0f + 1.1f * t * (1.0f - t));
+}
+
+/* six friendly colours */
+quibble_pcolor_rgba8888 tone_of(int who){
+    switch (who % 6){
+        case 0: return qb_pcolor_rgba8888(1.00, 0.52, 0.68, 1, 0);
+        case 1: return qb_pcolor_rgba8888(0.45, 0.95, 0.72, 1, 0);
+        case 2: return qb_pcolor_rgba8888(0.45, 0.72, 1.00, 1, 0);
+        case 3: return qb_pcolor_rgba8888(0.74, 0.58, 1.00, 1, 0);
+        case 4: return qb_pcolor_rgba8888(1.00, 0.66, 0.42, 1, 0);
+        default: return qb_pcolor_rgba8888(1.00, 0.90, 0.45, 1, 0);
+    }
+}
+
+#endif

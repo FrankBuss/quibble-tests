@@ -1,0 +1,218 @@
+#ifndef DREAMS_QBL
+#define DREAMS_QBL
+
+@include "QB/chaos.qbl"
+@include "moves.qbl"
+
+/*----------------------------------------------------------------------------//
+    How the little light shines. Every one of these is the same disk as its
+    body with a few moves fed back into the chaos game. With dream at 0 the
+    moves do nothing and the disk is all there is; at 1 it is a fractal
+    flame.
+//----------------------------------------------------------------------------*/
+
+/* Five petals. */
+__poem petals(quibble_simple_camera qcam, __global uint *light,
+              quibble_point_2D home, float big, float tilt,
+              float dream, float sway, float power){
+    quibble_pcolor_rgba8888 c0 = qb_pcolor_rgba8888(1.00, 0.72, 0.25, 1, 0);
+    quibble_pcolor_rgba8888 c1 = qb_pcolor_rgba8888(1.00, 0.45, 0.45, 1, 0);
+    quibble_pcolor_rgba8888 c2 = qb_pcolor_rgba8888(0.35, 0.55, 1.00, 1, 0);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    float tint = 0.5f;
+
+    @SCALL circle_chaos(160, qcam, c0 | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        if (fpcg32(&qstate) < 0.49f){
+            @VCALL grow(pt, heart | by = 0.666;);
+            @VCALL turn(pt, heart | angle = -0.932 + sway;);
+            @VCALL shift(pt | dx = 0.350; dy = 0.270;);
+            @VCALL twist(pt, heart | amount = -1.205;);
+            tint = 0.5f * tint;
+        }
+        else {
+            @VCALL grow(pt, heart | by = 0.905;);
+            @VCALL turn(pt, heart | angle = 0.892;);
+            @VCALL shift(pt | dx = 0.255; dy = -0.209;);
+            @VCALL twist(pt, heart | amount = -1.641;);
+            @VCALL wave(pt, heart | amount = 0.461; freq = 1.957;);
+            tint = 0.5f * (tint + 1.0f);
+        }
+        @VCALL ease(pt, _pt | amount = dream;);
+        @VCALL fold(pt, heart, qstate | folds = 5;);
+        _pt = pt;
+        _clr = glow_ramp(c0, c1, c2, tint);
+
+        @VCALL pose(pt, home | size = big; angle = tilt;);
+        if (_i > 20){
+            glow_shine(pt, _clr, cam, light, power,
+                       0.004f * big, 0.25f * big, 0.06f, &qstate);
+        }
+    }
+}
+
+/* A sun with eight rays. */
+__poem sun(quibble_simple_camera qcam, __global uint *light,
+           quibble_point_2D home, float big, float tilt,
+           float dream, float sway, float power){
+    quibble_pcolor_rgba8888 c0 = qb_pcolor_rgba8888(1.00, 0.50, 0.12, 1, 0);
+    quibble_pcolor_rgba8888 c1 = qb_pcolor_rgba8888(1.00, 0.78, 0.30, 1, 0);
+    quibble_pcolor_rgba8888 c2 = qb_pcolor_rgba8888(1.00, 0.35, 0.40, 1, 0);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    float tint = 0.5f;
+
+    @SCALL circle_chaos(160, qcam, c0 | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        if (fpcg32(&qstate) < 0.33f){
+            @VCALL grow(pt, heart | by = 1.070;);
+            @VCALL turn(pt, heart | angle = 0.966 + sway;);
+            @VCALL shift(pt | dx = 0.185; dy = -0.105;);
+            @VCALL wave(pt, heart | amount = 0.288; freq = 4.536;);
+            @VCALL pinch(pt, heart | amount = 0.937;);
+            tint = 0.5f * tint;
+        }
+        else {
+            @VCALL grow(pt, heart | by = 1.091;);
+            @VCALL turn(pt, heart | angle = -2.470;);
+            @VCALL shift(pt | dx = 0.239; dy = -0.238;);
+            @VCALL pinch(pt, heart | amount = -0.139;);
+            tint = 0.5f * (tint + 1.0f);
+        }
+        @VCALL ease(pt, _pt | amount = dream;);
+        @VCALL fold(pt, heart, qstate | folds = 8;);
+        _pt = pt;
+        _clr = glow_ramp(c0, c1, c2, tint);
+
+        @VCALL pose(pt, home | size = big; angle = tilt;);
+        if (_i > 20){
+            glow_shine(pt, _clr, cam, light, power,
+                       0.004f * big, 0.25f * big, 0.06f, &qstate);
+        }
+    }
+}
+
+/* A pinwheel with six curling arms. */
+__poem pinwheel(quibble_simple_camera qcam, __global uint *light,
+                quibble_point_2D home, float big, float tilt,
+                float dream, float sway, float power){
+    quibble_pcolor_rgba8888 c0 = qb_pcolor_rgba8888(0.25, 0.95, 0.80, 1, 0);
+    quibble_pcolor_rgba8888 c1 = qb_pcolor_rgba8888(0.30, 0.55, 1.00, 1, 0);
+    quibble_pcolor_rgba8888 c2 = qb_pcolor_rgba8888(0.85, 0.45, 1.00, 1, 0);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    float tint = 0.5f;
+
+    @SCALL circle_chaos(160, qcam, c0 | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        if (fpcg32(&qstate) < 0.43f){
+            @VCALL grow(pt, heart | by = 0.464;);
+            @VCALL turn(pt, heart | angle = 0.047 + sway;);
+            @VCALL shift(pt | dx = -0.582; dy = -0.530;);
+            @VCALL twist(pt, heart | amount = -2.303;);
+            @VCALL wave(pt, heart | amount = 0.488; freq = 1.210;);
+            @VCALL pinch(pt, heart | amount = 0.688;);
+            tint = 0.5f * tint;
+        }
+        else {
+            @VCALL grow(pt, heart | by = 0.735;);
+            @VCALL turn(pt, heart | angle = -1.815;);
+            @VCALL shift(pt | dx = -0.125; dy = 0.024;);
+            tint = 0.5f * (tint + 1.0f);
+        }
+        @VCALL ease(pt, _pt | amount = dream;);
+        @VCALL fold(pt, heart, qstate | folds = 6;);
+        _pt = pt;
+        _clr = glow_ramp(c0, c1, c2, tint);
+
+        @VCALL pose(pt, home | size = big; angle = tilt;);
+        if (_i > 20){
+            glow_shine(pt, _clr, cam, light, power,
+                       0.004f * big, 0.25f * big, 0.06f, &qstate);
+        }
+    }
+}
+
+/* A burst of spikes. */
+__poem starburst(quibble_simple_camera qcam, __global uint *light,
+                 quibble_point_2D home, float big, float tilt,
+                 float dream, float sway, float power){
+    quibble_pcolor_rgba8888 c0 = qb_pcolor_rgba8888(1.00, 0.30, 0.60, 1, 0);
+    quibble_pcolor_rgba8888 c1 = qb_pcolor_rgba8888(1.00, 0.62, 0.30, 1, 0);
+    quibble_pcolor_rgba8888 c2 = qb_pcolor_rgba8888(0.60, 0.50, 1.00, 1, 0);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    float tint = 0.5f;
+
+    @SCALL circle_chaos(160, qcam, c0 | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        if (fpcg32(&qstate) < 0.36f){
+            @VCALL grow(pt, heart | by = 0.681;);
+            @VCALL turn(pt, heart | angle = -2.346 + sway;);
+            @VCALL shift(pt | dx = -0.052; dy = 0.672;);
+            @VCALL twist(pt, heart | amount = 2.944;);
+            @VCALL wave(pt, heart | amount = 0.278; freq = 2.178;);
+            tint = 0.5f * tint;
+        }
+        else {
+            @VCALL grow(pt, heart | by = 1.034;);
+            @VCALL turn(pt, heart | angle = -2.378;);
+            @VCALL shift(pt | dx = 0.310; dy = -0.224;);
+            @VCALL wave(pt, heart | amount = 0.323; freq = 4.762;);
+            @VCALL pinch(pt, heart | amount = 0.817;);
+            tint = 0.5f * (tint + 1.0f);
+        }
+        @VCALL ease(pt, _pt | amount = dream;);
+        @VCALL fold(pt, heart, qstate | folds = 5;);
+        _pt = pt;
+        _clr = glow_ramp(c0, c1, c2, tint);
+
+        @VCALL pose(pt, home | size = big; angle = tilt;);
+        if (_i > 20){
+            glow_shine(pt, _clr, cam, light, power,
+                       0.004f * big, 0.25f * big, 0.06f, &qstate);
+        }
+    }
+}
+
+/* Wide petals. */
+__poem lotus(quibble_simple_camera qcam, __global uint *light,
+             quibble_point_2D home, float big, float tilt,
+             float dream, float sway, float power){
+    quibble_pcolor_rgba8888 c0 = qb_pcolor_rgba8888(1.00, 0.80, 0.40, 1, 0);
+    quibble_pcolor_rgba8888 c1 = qb_pcolor_rgba8888(0.50, 0.80, 1.00, 1, 0);
+    quibble_pcolor_rgba8888 c2 = qb_pcolor_rgba8888(0.45, 0.40, 1.00, 1, 0);
+    quibble_point_2D heart = qb_point_2D(0, 0);
+    float tint = 0.5f;
+
+    @SCALL circle_chaos(160, qcam, c0 | location = heart; radius = 1;){
+        quibble_point_2D pt = _pt;
+        if (fpcg32(&qstate) < 0.65f){
+            @VCALL grow(pt, heart | by = 0.625;);
+            @VCALL turn(pt, heart | angle = -0.476 + sway;);
+            @VCALL shift(pt | dx = 0.565; dy = 0.192;);
+            @VCALL twist(pt, heart | amount = -2.594;);
+            @VCALL wave(pt, heart | amount = 0.252; freq = 5.089;);
+            @VCALL pinch(pt, heart | amount = 0.393;);
+            tint = 0.5f * tint;
+        }
+        else {
+            @VCALL grow(pt, heart | by = 0.800;);
+            @VCALL turn(pt, heart | angle = 0.270;);
+            @VCALL shift(pt | dx = 0.569; dy = -0.543;);
+            @VCALL twist(pt, heart | amount = -0.588;);
+            @VCALL wave(pt, heart | amount = 0.492; freq = 5.371;);
+            @VCALL pinch(pt, heart | amount = 0.911;);
+            tint = 0.5f * (tint + 1.0f);
+        }
+        @VCALL ease(pt, _pt | amount = dream;);
+        @VCALL fold(pt, heart, qstate | folds = 6;);
+        _pt = pt;
+        _clr = glow_ramp(c0, c1, c2, tint);
+
+        @VCALL pose(pt, home | size = big; angle = tilt;);
+        if (_i > 20){
+            glow_shine(pt, _clr, cam, light, power,
+                       0.004f * big, 0.25f * big, 0.06f, &qstate);
+        }
+    }
+}
+
+#endif
